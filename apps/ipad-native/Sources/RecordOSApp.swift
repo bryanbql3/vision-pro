@@ -21,6 +21,7 @@ final class ClientModel: ObservableObject {
     @Published var busy = false
     @Published var error: String?
     @Published var track: RTCVideoTrack?
+    private(set) var display = CGSize(width: 16, height: 9)
     private(set) var stream: Stream?
     private var mediaTask: Task<Void, Never>?
     private var signal: Signaling?
@@ -44,7 +45,9 @@ final class ClientModel: ObservableObject {
                         self.active = pc
                         self.busy = false
                         self.computers = (try? Vault.computers()) ?? [pc]
-                    case .answer(let sdp): self.accept(sdp)
+                    case .answer(let sdp, let size):
+                        self.display = size
+                        self.accept(sdp)
                     case .ended(let reason):
                         if ["expired", "revoked"].contains(reason) { self.error = SignalError(reason).localizedDescription }
                     }
@@ -146,7 +149,11 @@ struct PairView: View {
         .navigationTitle("Jumelage")
         .fullScreenCover(isPresented: Binding(get: { model.track != nil }, set: { _ in })) {
             if let track = model.track {
-                VideoSurface(track: track).ignoresSafeArea()
+                VideoSurface(track: track)
+                    .overlay {
+                        if let stream = model.stream { InputSurface(stream: stream, size: model.display) }
+                    }
+                    .ignoresSafeArea()
                     .overlay(alignment: .topLeading) {
                         Button("Déconnexion") { model.disconnect() }.buttonStyle(.borderedProminent)
                     }

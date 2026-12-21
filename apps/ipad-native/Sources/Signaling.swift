@@ -33,7 +33,7 @@ struct SignalState {
 @MainActor
 final class Signaling {
     enum Event {
-        case pending(String, Int), paired, ready(Bool), answer(String), ended(String)
+        case pending(String, Int), paired, ready(Bool), answer(String, CGSize), ended(String)
     }
 
     private let pc: PC
@@ -204,7 +204,10 @@ final class Signaling {
                 event(.ready(permission == "control"))
             case "rtc.answer":
                 guard let sdp = message["sdp"] as? String else { throw WireError.malformed }
-                event(.answer(sdp))
+                guard let video = message["video"] as? Message,
+                      let width = video["width"] as? Int, let height = video["height"] as? Int,
+                      width > 0, height > 0 else { throw WireError.malformed }
+                event(.answer(sdp, CGSize(width: width, height: height)))
             case "device.rotated":
                 guard let rotation, message["deviceId"] as? String == Identity.id(rotation.publicKey.x963Representation)
                 else { throw WireError.authentication }
