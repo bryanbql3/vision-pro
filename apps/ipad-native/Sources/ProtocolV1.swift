@@ -5,7 +5,7 @@ enum WireError: LocalizedError {
     case malformed, authentication, sequence, size
 
     var errorDescription: String? {
-        let french = Locale.preferredLanguages.first?.hasPrefix("en") != true
+        let french = UserDefaults.standard.string(forKey: "language") != "en"
         switch self {
         case .malformed: return french ? "Données du protocole invalides." : "Invalid protocol data."
         case .authentication: return french ? "Échec de l’authentification." : "Authentication failed."

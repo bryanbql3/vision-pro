@@ -6,7 +6,7 @@ struct VisionProApp: App {
     @StateObject private var model = ClientModel()
     var body: some Scene {
         WindowGroup {
-            NavigationStack { PairView() }
+            Workspace()
                 .environmentObject(model)
                 .preferredColorScheme(.dark)
         }
@@ -120,44 +120,32 @@ struct PairView: View {
     var body: some View {
         Form {
             if let sas = model.pending {
-                Section("Comparez ce nombre avec le PC avant d’accepter sur le PC") {
+                Section(localized("Comparez ce nombre avec le PC avant d’accepter sur le PC", "Compare this number with the PC before approving on the PC")) {
                     Text(sas).font(.largeTitle.monospacedDigit()).privacySensitive()
                 }
             }
             if model.busy || model.active != nil {
                 if let pc = model.active { Text(pc.name) } else { ProgressView() }
-                Button("Déconnexion", role: .destructive) { model.disconnect() }
+                Button(localized("Déconnexion", "Disconnect"), role: .destructive) { model.disconnect() }
             } else {
-                Section("Jumelage") {
+                Section(localized("Jumelage", "Pairing")) {
                     if let link {
                         Text(link.name)
-                        Button("Utiliser un code") { self.link = nil }
+                        Button(localized("Utiliser un code", "Use a code")) { self.link = nil }
                     } else {
-                        Button("Scanner le QR du PC") { scanning = true }
+                        Button(localized("Scanner le QR du PC", "Scan PC QR code")) { scanning = true }
                         ForEach(nearby.hosts, id: \.self) { value in Button(value) { host = value } }
-                        TextField("Hôte du PC", text: $host)
-                        TextField("Empreinte d’identité du PC", text: $identity)
-                        SecureField("Code à six chiffres", text: $code).keyboardType(.numberPad)
+                        TextField(localized("Hôte du PC", "PC host"), text: $host)
+                        TextField(localized("Empreinte d’identité du PC", "PC identity fingerprint"), text: $identity)
+                        SecureField(localized("Code à six chiffres", "Six-digit code"), text: $code).keyboardType(.numberPad)
                     }
-                    TextField("SHA-256 de l’autorité du PC", text: $authority)
-                    Button("Jumeler") { pair() }.disabled(resolving)
+                    TextField(localized("SHA-256 de l’autorité du PC", "PC authority SHA-256"), text: $authority)
+                    Text(localized("Vérifiez l’empreinte de l’autorité directement sur le PC.", "Verify the authority fingerprint directly on the PC.")).font(.footnote).foregroundStyle(.secondary)
+                    Button(localized("Jumeler", "Pair")) { pair() }.disabled(resolving)
                 }
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
             }
             if let error = model.error { Text(error).foregroundStyle(.red) }
-        }
-        .navigationTitle("Jumelage")
-        .fullScreenCover(isPresented: Binding(get: { model.track != nil }, set: { _ in })) {
-            if let track = model.track {
-                VideoSurface(track: track)
-                    .overlay {
-                        if let stream = model.stream { InputSurface(stream: stream, size: model.display) }
-                    }
-                    .ignoresSafeArea()
-                    .overlay(alignment: .topLeading) {
-                        Button("Déconnexion") { model.disconnect() }.buttonStyle(.borderedProminent)
-                    }
-            }
         }
         .onAppear { nearby.start() }
         .onDisappear { nearby.stop() }

@@ -4,7 +4,7 @@ struct SignalError: LocalizedError {
     let code: String
     init(_ code: String) { self.code = code }
 
-    var errorDescription: String? { message(english: Locale.preferredLanguages.first?.hasPrefix("en") == true) }
+    var errorDescription: String? { message(english: UserDefaults.standard.string(forKey: "language") == "en") }
 
     func message(english: Bool) -> String {
         let pair: (String, String)

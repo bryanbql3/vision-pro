@@ -39,6 +39,8 @@ final class Pad: UIView, UIPointerInteractionDelegate {
             self.cursor.frame.origin = CGPoint(x: self.screen.minX + self.screen.width * update.point.x,
                                                y: self.screen.minY + self.screen.height * update.point.y)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(shortcut),
+                                               name: .profileShortcut, object: stream)
         NotificationCenter.default.addObserver(self, selector: #selector(reset),
                                                name: UIApplication.willResignActiveNotification, object: nil)
     }
@@ -48,6 +50,16 @@ final class Pad: UIView, UIPointerInteractionDelegate {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil { becomeFirstResponder() }
+    }
+
+    @objc private func shortcut() {
+        let keys: [UInt16]
+        switch UserDefaults.standard.string(forKey: "profile") {
+        case "Maya": keys = [70]
+        case "Photoshop": keys = [17, 48]
+        default: keys = [110]
+        }
+        stream.input(encoder.combo(keys), fast: false)
     }
 
     @objc func reset() {
