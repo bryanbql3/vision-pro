@@ -17,6 +17,8 @@ struct VisionProApp: App {
 final class ClientModel: ObservableObject {
     @Published var computers = (try? Vault.computers()) ?? []
     @Published var pending: String?
+    @Published private(set) var waitingForCode = false
+    private var confirmingCode = false
     @Published var active: PC?
     @Published var busy = false
     @Published var error: String?
@@ -27,7 +29,7 @@ final class ClientModel: ObservableObject {
     private var signal: Signaling?
     private var attempt: Task<Void, Never>?
 
-    func connect(_ pc: PC, proof: PairProof? = nil) {
+    func connect(_ pc: PC, native: Bool = false) {
         disconnect()
         busy = true
         error = nil
@@ -38,10 +40,12 @@ final class ClientModel: ObservableObject {
                 let connection = try Signaling(pc: pc)
                 current = connection
                 signal = connection
-                try await connection.run(proof: proof) { [weak self] event in
+                try await connection.run(proof: nil, native: native) { [weak self] event in
                     guard let self, self.signal === connection else { return }
                     switch event {
-                    case .pending(let sas, _): self.pending = sas
+                    case .pending(let sas, _):
+                        if native { self.waitingForCode = true }
+                        self.pending = sas
                     case .paired: self.pending = nil
                     case .ready(let allowed):
                         self.begin(connection, allowed: allowed)
@@ -59,6 +63,23 @@ final class ClientModel: ObservableObject {
                 if !Task.isCancelled, signal === current { report(error) }
             }
             if !Task.isCancelled, signal === current { disconnect() }
+        }
+    }
+
+    func verifyCode(_ code: String) {
+        guard waitingForCode, !confirmingCode, let connection = signal else { return }
+        confirmingCode = true
+        Task {
+            do {
+                try await connection.confirmNative(code)
+                if signal === connection { waitingForCode = false }
+            } catch {
+                if signal === connection {
+                    disconnect()
+                    report(error)
+                }
+            }
+            if signal === connection { confirmingCode = false }
         }
     }
 
@@ -109,6 +130,8 @@ final class ClientModel: ObservableObject {
         signal = nil
         active = nil
         pending = nil
+        waitingForCode = false
+        confirmingCode = false
         busy = false
     }
 }
@@ -116,76 +139,65 @@ final class ClientModel: ObservableObject {
 struct PairView: View {
     @EnvironmentObject var model: ClientModel
     @StateObject private var nearby = Nearby()
-    @State private var host = ""
-    @State private var authority = ""
-    @State private var identity = ""
     @State private var code = ""
-    @State private var link: PairLink?
-    @State private var scanning = false
-    @State private var resolving = false
 
     var body: some View {
         Form {
-            if let sas = model.pending {
+            if model.waitingForCode {
+                Section {
+                    SecureField(localized("Code du PC", "PC code"), text: $code)
+                        .keyboardType(.numberPad)
+                        .onChange(of: code) { _, value in
+                            code = String(decoding: value.utf8.filter { (48...57).contains($0) }.prefix(6), as: UTF8.self)
+                        }
+                    Button(localized("Valider le code", "Verify code")) {
+                        model.verifyCode(code)
+                        code = ""
+                    }.disabled(code.count != 6)
+                } footer: {
+                    Text(localized("Saisissez les six chiffres affichés sur Windows, puis autorisez la connexion sur le PC.",
+                                   "Enter the six digits shown on Windows, then allow the connection on the PC."))
+                }
+            } else if let sas = model.pending, !sas.isEmpty {
                 Section(localized("Comparez ce nombre avec le PC avant d’accepter sur le PC", "Compare this number with the PC before approving on the PC")) {
                     Text(sas).font(.largeTitle.monospacedDigit()).privacySensitive()
                 }
             }
             if model.busy || model.active != nil {
-                if let pc = model.active { Text(pc.name) } else { ProgressView() }
-                Button(localized("Déconnexion", "Disconnect"), role: .destructive) { model.disconnect() }
-            } else {
-                Section(localized("Jumelage", "Pairing")) {
-                    if let link {
-                        Text(link.name)
-                        Button(localized("Utiliser un code", "Use a code")) { self.link = nil }
-                    } else {
-                        Button(localized("Scanner le QR du PC", "Scan PC QR code")) { scanning = true }
-                        ForEach(nearby.hosts, id: \.self) { value in Button(value) { host = value } }
-                        TextField(localized("Hôte du PC", "PC host"), text: $host)
-                        TextField(localized("Empreinte d’identité du PC", "PC identity fingerprint"), text: $identity)
-                        SecureField(localized("Code à six chiffres", "Six-digit code"), text: $code).keyboardType(.numberPad)
-                    }
-                    TextField(localized("SHA-256 de l’autorité du PC", "PC authority SHA-256"), text: $authority)
-                    Text(localized("Vérifiez l’empreinte de l’autorité directement sur le PC.", "Verify the authority fingerprint directly on the PC.")).font(.footnote).foregroundStyle(.secondary)
-                    Button(localized("Jumeler", "Pair")) { pair() }.disabled(resolving)
+                if let pc = model.active {
+                    Text(pc.name)
+                } else if !model.waitingForCode {
+                    ProgressView(model.pending == "" ? localized("Autorisez la connexion sur le PC.", "Allow the connection on the PC.") :
+                                                       localized("Connexion au PC…", "Connecting to PC…"))
                 }
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button(localized("Annuler", "Cancel"), role: .cancel) { model.disconnect() }
+            } else {
+                Section(localized("PC sur le réseau local", "PCs on the local network")) {
+                    if nearby.computers.isEmpty {
+                        ProgressView(localized("Recherche de PC…", "Searching for PCs…"))
+                    }
+                    ForEach(nearby.computers) { pc in
+                        Button {
+                            code = ""
+                            model.connect(pc, native: !model.computers.contains { $0.id == pc.id })
+                        } label: {
+                            Label(pc.name, systemImage: "desktopcomputer")
+                        }
+                    }
+                } footer: {
+                    Text(localized("Ouvrez « Connecter un appareil » sur Windows. Le PC et l’iPad doivent être sur le même réseau.",
+                                   "Open Connect Device on Windows. The PC and iPad must be on the same network."))
+                }
             }
             if let error = model.error { Text(error).foregroundStyle(.red) }
         }
         .onAppear { nearby.start() }
-        .onDisappear { nearby.stop() }
-        .sheet(isPresented: $scanning) {
-            QRScanner { raw in
-                scanning = false
-                guard let raw, let parsed = try? PairLink(raw) else { model.report(SignalError("qr")); return }
-                link = parsed
-                code = ""
-            }
+        .onDisappear {
+            nearby.stop()
+            code = ""
         }
-    }
-
-    private func pair() {
-        resolving = true
-        Task {
-            defer { resolving = false }
-            do {
-                let ca = try Enrollment.hex(authority, count: 32)
-                if let link {
-                    let pc = PC(host: link.host, name: link.name, fingerprint: link.fingerprint, authority: ca)
-                    model.connect(pc, proof: PairProof(kind: .qr, secret: link.token))
-                    self.link = nil
-                } else {
-                    guard code.utf8.count == 6, code.utf8.allSatisfy({ (48...57).contains($0) }) else {
-                        throw SignalError("code")
-                    }
-                    let proof = PairProof(kind: .code, secret: code)
-                    code = ""
-                    let pc = try await Enrollment.manual(host: host, authority: ca, identity: identity)
-                    model.connect(pc, proof: proof)
-                }
-            } catch { model.report(error) }
+        .onChange(of: model.waitingForCode) { _, waiting in
+            if !waiting { code = "" }
         }
     }
 }

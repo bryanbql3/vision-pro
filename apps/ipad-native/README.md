@@ -19,11 +19,8 @@ Le workflow [iPad native](../../.github/workflows/ipad-native.yml) s’exécute 
 
 ## Premier jumelage
 
-1. Sur le PC Windows, ouvrir le jumelage de l’agent Vision-Pro v1 et garder cette fenêtre ouverte. Les deux appareils doivent pouvoir communiquer sur le LAN.
-2. Sur ce même PC, consulter la valeur **Authority SHA-256** de la page locale de configuration de l’agent à `http://127.0.0.1:47801/` si elle est accessible. En cas de filtrage du bouclage, utiliser l’adresse locale du PC sur ce même PC. Transcrire les 32 octets hexadécimaux, avec ou sans séparateurs. Ne pas prendre cette valeur depuis une page HTTP distante non vérifiée. Le QR v1 contient l’identité de l’agent et ne transporte pas cette empreinte TLS.
-3. Dans Jumelage, autoriser le réseau local. Scanner le QR HTTPS du PC avec la caméra ou sélectionner un hôte Bonjour et saisir l’empreinte d’identité affichée dans À propos sur le PC ainsi que le code temporaire. Le mode manuel vérifie les 16 premiers octets de l’identité et récupère son empreinte complète via /api/info sous TLS épinglé.
-4. Renseigner l’empreinte de l’autorité et toucher Jumeler. Comparer les deux SAS. Accepter sur Windows uniquement si les nombres concordent. Sinon, interrompre la connexion.
-5. Le Keychain conserve une identité P-256 par PC et les empreintes après validation. Toucher la ligne du PC dans Accueil pour le reconnecter. L’état reflète la session courante, sans sondage de disponibilité.
+Démarrez l’agent Windows de cette version et ouvrez **Connecter un appareil**. Sur le même réseau, ouvrez **Jumelage** dans Record OS et sélectionnez le PC détecté. Saisissez les six chiffres qui apparaissent sur Windows, puis autorisez la demande sur le PC. L’application mémorise les empreintes après la validation du code et l’approbation Windows. Ce parcours nécessite une annonce Bonjour active et le port local 47800.
+
 
 ## Session
 

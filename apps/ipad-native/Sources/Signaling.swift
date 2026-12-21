@@ -46,6 +46,8 @@ final class Signaling {
     private var rotation: P256.Signing.PrivateKey?
     private var stopped = false
     private var sending = false
+    private var nativeCode: String?
+    private var nativeConfirmed = false
 
     init(pc: PC) throws {
         let endpoint = try pc.endpoint()
@@ -146,11 +148,30 @@ final class Signaling {
         try await send(["t": "device.rotate", "newPub": raw.base64URL, "sig": sig.base64URL])
     }
 
-    func run(proof: PairProof?, event: (Event) -> Void) async throws {
+    func confirmNative(_ entered: String) async throws {
+        guard let nativeCode, state.phase == .pending, !nativeConfirmed else { throw SignalError("protocol") }
+        guard entered == nativeCode else {
+            cancel()
+            throw SignalError("wrong_code")
+        }
+        nativeConfirmed = true
+        try await send(["t": "pair.confirm"])
+    }
+
+    static func localCode(key: SymmetricKey, authority: Data) -> String {
+        var hash = SHA256()
+        hash.update(data: Data("Vision-Pro/1 local pairing".utf8))
+        hash.update(data: key.withUnsafeBytes { Data($0) })
+        hash.update(data: authority)
+        let number = hash.finalize().prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        return String(format: "%06d", Int32(number % 1_000_000))
+    }
+
+    func run(proof: PairProof?, native: Bool = false, event: (Event) -> Void) async throws {
         defer { cancel() }
         let known = try Vault.computers().first { $0.id == pc.id }
-        guard known == nil ? proof != nil : known?.authority == pc.authority else { throw SignalError("pin") }
-        let key = try Vault.identity(for: pc, pairing: proof != nil)
+        guard known == nil ? (proof != nil || native) : known?.authority == pc.authority else { throw SignalError("pin") }
+        let key = try Vault.identity(for: pc, pairing: proof != nil || native)
         let pub = key.publicKey.x963Representation
         let device = Identity.id(pub)
         socket.resume()
@@ -164,7 +185,7 @@ final class Signaling {
         let ephemeral = P256.KeyAgreement.PrivateKey()
         let client = ephemeral.publicKey.x963Representation
         let nonce = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        let mode: Transcript.Mode = proof == nil ? .auth : .pair
+        let mode: Transcript.Mode = proof == nil && !native ? .auth : .pair
         try await plain(["t": "init", "v": 1, "mode": mode.rawValue, "clientEph": client.base64URL,
                          "nC": nonce.base64URL, "deviceId": device, "devicePub": pub.base64URL,
                          "deviceName": "Vision-Pro iOS", "deviceKind": "ipad"])
@@ -185,7 +206,10 @@ final class Signaling {
         try await plain(["t": "prove", "sig": try Identity.sign(hash, as: .device, using: key).base64URL])
         tx = FrameCipher(keys: keys, direction: .c2s)
         rx = FrameCipher(keys: keys, direction: .s2c)
-        if let proof {
+        if native {
+            nativeCode = Self.localCode(key: keys.c2s, authority: pc.authority)
+            try await send(["t": "pair.request", "native": true])
+        } else if let proof {
             let mac = SessionKeys.pairMAC(secret: proof.secret, transcript: hash)
             try await send(["t": "pair.request", "proof": ["kind": proof.kind.rawValue, "mac": mac.base64URL]])
         }
@@ -194,7 +218,8 @@ final class Signaling {
             switch message["t"] as? String {
             case "pair.pending":
                 guard let ms = message["expiresInMs"] as? Int, ms > 0 else { throw WireError.malformed }
-                event(.pending(keys.sas, ms))
+                guard !native || message["native"] as? Bool == true else { throw SignalError("version") }
+                event(.pending(native ? "" : keys.sas, ms))
             case "pair.result":
                 guard message["approved"] as? Bool == true else { throw SignalError("denied") }
                 event(.paired)
@@ -204,6 +229,7 @@ final class Signaling {
                       let info = message["device"] as? Message, info["id"] as? String == device,
                       let permission = info["permission"] as? String, ["view", "control"].contains(permission)
                 else { throw WireError.authentication }
+                guard !native || nativeConfirmed else { throw WireError.authentication }
                 try Vault.remember(pc)
                 event(.ready(permission == "control"))
             case "rtc.answer":

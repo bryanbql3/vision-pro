@@ -65,7 +65,7 @@ enum Enrollment {
 }
 
 final class Nearby: NSObject, ObservableObject, NetServiceDelegate {
-    @Published var hosts: [String] = []
+    @Published private(set) var computers: [PC] = []
     private var browser: NWBrowser?
     private var services: [NetService] = []
 
@@ -90,13 +90,25 @@ final class Nearby: NSObject, ObservableObject, NetServiceDelegate {
     func netServiceDidResolveAddress(_ sender: NetService) {
         guard services.contains(sender), sender.port == 47800, let name = sender.hostName else { return }
         let host = name.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        if host.hasSuffix(".local"), !hosts.contains(host) { hosts.append(host) }
+        guard host.hasSuffix(".local"), let raw = sender.txtRecordData() else { return }
+        let fields = NetService.dictionary(fromTXTRecord: raw)
+        func value(_ key: String) -> String? {
+            fields[key].flatMap { String(data: $0, encoding: .utf8) }
+        }
+        guard value("native") == "1", let id = value("id"), let fingerprint = value("fp"),
+              let encoded = value("ca"), let authority = try? Data(base64URL: encoded, length: 32)
+        else { return }
+        let pc = PC(host: host, name: String((value("name") ?? host).prefix(48)),
+                    fingerprint: fingerprint, authority: authority)
+        guard pc.agentID == id, (try? pc.endpoint()) != nil,
+              !computers.contains(where: { $0 == pc }) else { return }
+        computers.append(pc)
     }
 
     private func reset() {
         services.forEach { $0.stop() }
         services.removeAll()
-        hosts.removeAll()
+        computers.removeAll()
     }
 
     func stop() {
