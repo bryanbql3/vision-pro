@@ -1,4 +1,5 @@
 import SwiftUI
+import WebRTC
 
 @main
 struct VisionProApp: App {
@@ -19,6 +20,9 @@ final class ClientModel: ObservableObject {
     @Published var active: PC?
     @Published var busy = false
     @Published var error: String?
+    @Published var track: RTCVideoTrack?
+    private(set) var stream: Stream?
+    private var mediaTask: Task<Void, Never>?
     private var signal: Signaling?
     private var attempt: Task<Void, Never>?
 
@@ -35,11 +39,12 @@ final class ClientModel: ObservableObject {
                     switch event {
                     case .pending(let sas, _): self.pending = sas
                     case .paired: self.pending = nil
-                    case .ready:
+                    case .ready(let allowed):
+                        self.begin(connection, allowed: allowed)
                         self.active = pc
                         self.busy = false
                         self.computers = (try? Vault.computers()) ?? [pc]
-                    case .answer: break
+                    case .answer(let sdp): self.accept(sdp)
                     case .ended(let reason):
                         if ["expired", "revoked"].contains(reason) { self.error = SignalError(reason).localizedDescription }
                     }
@@ -56,7 +61,38 @@ final class ClientModel: ObservableObject {
             ?? SignalError("network").localizedDescription
     }
 
+    private func begin(_ connection: Signaling, allowed: Bool) {
+        mediaTask = Task {
+            do {
+                try Task.checkCancellation()
+                let media = try Stream(allowed: allowed)
+                stream = media
+                media.onFailure = { [weak self] in self?.mediaFailure() }
+                try await media.start(connection)
+            } catch { if !Task.isCancelled { mediaFailure() } }
+        }
+    }
+
+    private func accept(_ sdp: String) {
+        mediaTask = Task {
+            do {
+                guard let stream else { throw SignalError("media") }
+                let video = try await stream.answer(sdp)
+                if !Task.isCancelled { track = video }
+            } catch { if !Task.isCancelled { mediaFailure() } }
+        }
+    }
+
+    private func mediaFailure() {
+        report(SignalError("media"))
+        disconnect()
+    }
+
     func disconnect() {
+        mediaTask?.cancel()
+        stream?.close()
+        stream = nil
+        track = nil
         attempt?.cancel()
         attempt = nil
         if let signal { Task { await signal.close() } }
@@ -108,6 +144,14 @@ struct PairView: View {
             if let error = model.error { Text(error).foregroundStyle(.red) }
         }
         .navigationTitle("Jumelage")
+        .fullScreenCover(isPresented: Binding(get: { model.track != nil }, set: { _ in })) {
+            if let track = model.track {
+                VideoSurface(track: track).ignoresSafeArea()
+                    .overlay(alignment: .topLeading) {
+                        Button("Déconnexion") { model.disconnect() }.buttonStyle(.borderedProminent)
+                    }
+            }
+        }
         .onAppear { nearby.start() }
         .onDisappear { nearby.stop() }
         .sheet(isPresented: $scanning) {

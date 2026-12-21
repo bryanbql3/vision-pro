@@ -1,4 +1,8 @@
 name: VisionPro
+packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    exactVersion: 159.0.0
 options:
   deploymentTarget:
     iOS: "17.0"
@@ -12,6 +16,8 @@ targets:
     type: application
     platform: iOS
     sources: [Sources]
+    dependencies:
+      - package: WebRTC
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.zaalis.visionpro.native
