@@ -159,8 +159,11 @@ struct PairView: View {
                                    "Enter the six digits shown on Windows, then allow the connection on the PC."))
                 }
             } else if let sas = model.pending, !sas.isEmpty {
-                Section(localized("Comparez ce nombre avec le PC avant d’accepter sur le PC", "Compare this number with the PC before approving on the PC")) {
+                Section {
                     Text(sas).font(.largeTitle.monospacedDigit()).privacySensitive()
+                } header: {
+                    Text(localized("Comparez ce nombre avec le PC avant d’accepter sur le PC",
+                                   "Compare this number with the PC before approving on the PC"))
                 }
             }
             if model.busy || model.active != nil {
@@ -172,7 +175,7 @@ struct PairView: View {
                 }
                 Button(localized("Annuler", "Cancel"), role: .cancel) { model.disconnect() }
             } else {
-                Section(localized("PC sur le réseau local", "PCs on the local network")) {
+                Section {
                     if nearby.computers.isEmpty {
                         ProgressView(localized("Recherche de PC…", "Searching for PCs…"))
                     }
@@ -184,6 +187,8 @@ struct PairView: View {
                             Label(pc.name, systemImage: "desktopcomputer")
                         }
                     }
+                } header: {
+                    Text(localized("PC sur le réseau local", "PCs on the local network"))
                 } footer: {
                     Text(localized("Ouvrez « Connecter un appareil » sur Windows. Le PC et l’iPad doivent être sur le même réseau.",
                                    "Open Connect Device on Windows. The PC and iPad must be on the same network."))
