@@ -52,7 +52,7 @@ final class Signaling {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 20
         config.tlsMinimumSupportedProtocolVersion = .TLSv13
-        let client = URLSession(configuration: config, delegate: PinnedTLS(pc), delegateQueue: nil)
+        let client = URLSession(configuration: config, delegate: PinnedTLS(host: pc.host, authority: pc.authority), delegateQueue: nil)
         session = client
         socket = client.webSocketTask(with: endpoint)
         socket.maximumMessageSize = 65536

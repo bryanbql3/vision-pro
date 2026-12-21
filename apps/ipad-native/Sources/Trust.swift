@@ -72,19 +72,23 @@ enum Vault {
 }
 
 final class PinnedTLS: NSObject, URLSessionTaskDelegate {
-    private let pc: PC
-    init(_ pc: PC) { self.pc = pc }
+    private let host: String
+    private let authority: Data
+    init(host: String, authority: Data) {
+        self.host = host
+        self.authority = authority
+    }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         let space = challenge.protectionSpace
         guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              space.host.lowercased() == pc.host.lowercased(), space.port == 47800,
+              space.host.lowercased() == host.lowercased(), space.port == 47800,
               let trust = space.serverTrust,
               let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
               chain.count >= 2, let ca = chain.last,
-              Data(SHA256.hash(data: SecCertificateCopyData(ca) as Data)) == pc.authority,
-              SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, pc.host as CFString)) == errSecSuccess,
+              Data(SHA256.hash(data: SecCertificateCopyData(ca) as Data)) == authority,
+              SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, host as CFString)) == errSecSuccess,
               SecTrustSetAnchorCertificates(trust, [ca] as CFArray) == errSecSuccess,
               SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
               SecTrustEvaluateWithError(trust, nil) else {

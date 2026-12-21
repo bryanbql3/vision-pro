@@ -9,6 +9,8 @@ struct SignalError: LocalizedError {
     func message(english: Bool) -> String {
         let pair: (String, String)
         switch code {
+        case "qr": pair = ("Caméra indisponible ou QR invalide.", "Camera unavailable or invalid QR.")
+        case "code": pair = ("Entrez les six chiffres du PC.", "Enter the six digits from the PC.")
         case "version": pair = ("Version incompatible.", "Incompatible version.")
         case "rate_limited": pair = ("Trop de tentatives. Patientez.", "Too many attempts. Please wait.")
         case "locked_out": pair = ("Accès temporairement bloqué.", "Access temporarily locked.")
