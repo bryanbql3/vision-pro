@@ -21,4 +21,22 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(e.touch(Array(repeating: contact, count: 11)).count, 168)
         XCTAssertNil(InputEncoder.cursor(Data()))
     }
+
+    func testCursor() throws {
+        var bytes = Data([64,0,1,0,0,0,128,63,0,0,0,63,2,1,0,0,1,0,0,0])
+        let update = try XCTUnwrap(InputEncoder.cursor(bytes))
+        XCTAssertEqual(update.point, CGPoint(x: 1, y: 0.5))
+        XCTAssertEqual(update.shape, 258)
+        XCTAssertTrue(update.visible)
+        bytes[7] = 127
+        XCTAssertNil(InputEncoder.cursor(bytes))
+    }
+
+    func testTextAndContactLayout() {
+        var e = InputEncoder()
+        XCTAssertEqual(e.text("Aé"), [Data([6,0,0,0,2,0,65,0,233,0])])
+        let touch = Contact(id: 9, phase: 1, point: CGPoint(x: 0, y: 1), pressure: 0.5)
+        XCTAssertEqual(e.touch([touch]), Data([8,0,1,0,1,0,0,0,9,1,0,0,0,0,0,0,0,0,128,63,0,0,0,63]))
+        XCTAssertEqual(e.combo([17, 90]), Data([9,0,2,0,2,0,17,0,90,0]))
+    }
 }

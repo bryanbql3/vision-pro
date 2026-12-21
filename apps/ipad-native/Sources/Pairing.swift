@@ -1,14 +1,15 @@
 import Foundation
 import Network
 import SwiftUI
-import AVFoundation
+@preconcurrency import AVFoundation
 
 struct PairLink {
     let host, name, fingerprint, token: String
 
     init(_ raw: String) throws {
         guard let url = URLComponents(string: raw), url.scheme == "https",
-              let domain = url.host, domain.hasSuffix(".local"), domain.count > 6,
+              let domain = url.host, domain.hasSuffix(".local"), domain.count > 6, domain.count <= 253,
+              domain.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ".-".contains($0)) }),
               url.port == 47800, url.path == "/", url.user == nil, url.password == nil, url.query == nil,
               let fragment = url.percentEncodedFragment, fragment.hasPrefix("/pair?"),
               let items = URLComponents(string: fragment.replacingOccurrences(of: "+", with: "%20"))?.queryItems

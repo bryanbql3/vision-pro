@@ -67,8 +67,7 @@ final class Stream: NSObject, RTCDataChannelDelegate {
         rt.delegate = self
     }
 
-    @MainActor
-    func start(_ signal: Signaling) async throws {
+    func makeOffer() async throws -> RTCSessionDescription {
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         let description: RTCSessionDescription = try await withCheckedThrowingContinuation { continuation in
             peer.offer(for: constraints) { offer, _ in
@@ -76,7 +75,13 @@ final class Stream: NSObject, RTCDataChannelDelegate {
                 else { continuation.resume(throwing: SignalError("media")) }
             }
         }
-        let offer = RTCSessionDescription(type: .offer, sdp: VideoSDP.prioritize(description.sdp))
+        return RTCSessionDescription(type: .offer, sdp: VideoSDP.prioritize(description.sdp))
+    }
+
+    @MainActor
+    func start(_ signal: Signaling) async throws {
+        let offer = try await makeOffer()
+        try Task.checkCancellation()
         try await peer.setLocalDescription(offer)
         for _ in 0..<100 {
             if peer.iceGatheringState == .complete { break }

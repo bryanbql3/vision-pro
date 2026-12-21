@@ -7,4 +7,13 @@ final class VideoTests: XCTestCase {
         XCTAssertTrue(VideoSDP.prioritize(sdp).contains("SAVPF 97 96"))
         XCTAssertEqual(VideoSDP.codecs(sdp).compactMap { $0["codec"] as? String }, ["h264", "av1"])
     }
+
+    func testNativeOffer() async throws {
+        let media = try Stream(allowed: false)
+        defer { media.close() }
+        let sdp = try await media.makeOffer().sdp
+        XCTAssertTrue(sdp.contains("m=application "))
+        XCTAssertTrue(sdp.contains("a=recvonly"))
+        XCTAssertTrue(VideoSDP.codecs(sdp).contains { $0["codec"] as? String == "h264" })
+    }
 }

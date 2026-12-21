@@ -32,8 +32,11 @@ final class ClientModel: ObservableObject {
         busy = true
         error = nil
         attempt = Task {
+            var current: Signaling?
             do {
+                try Task.checkCancellation()
                 let connection = try Signaling(pc: pc)
+                current = connection
                 signal = connection
                 try await connection.run(proof: proof) { [weak self] event in
                     guard let self, self.signal === connection else { return }
@@ -53,9 +56,9 @@ final class ClientModel: ObservableObject {
                     }
                 }
             } catch {
-                if !Task.isCancelled { report(error) }
+                if !Task.isCancelled, signal === current { report(error) }
             }
-            if !Task.isCancelled { disconnect() }
+            if !Task.isCancelled, signal === current { disconnect() }
         }
     }
 
@@ -96,9 +99,13 @@ final class ClientModel: ObservableObject {
         stream?.close()
         stream = nil
         track = nil
-        attempt?.cancel()
-        attempt = nil
-        if let signal { Task { await signal.close() } }
+        let previous = attempt
+        if let signal {
+            Task {
+                await signal.close()
+                previous?.cancel()
+            }
+        } else { previous?.cancel() }
         signal = nil
         active = nil
         pending = nil

@@ -45,6 +45,7 @@ final class Signaling {
     private var sessionID = ""
     private var rotation: P256.Signing.PrivateKey?
     private var stopped = false
+    private var sending = false
 
     init(pc: PC) throws {
         let endpoint = try pc.endpoint()
@@ -102,6 +103,7 @@ final class Signaling {
                 }
             }
             guard let type = message["t"] as? String else { throw WireError.malformed }
+            if type == "device.rotate" { throw WireError.malformed }
             if type == "rtc.error" { throw SignalError("media") }
             try state.receive(type)
             return message
@@ -110,7 +112,9 @@ final class Signaling {
     }
 
     private func send(_ message: Message) async throws {
-        guard let tx else { throw SignalError("protocol") }
+        guard let tx, !sending else { throw SignalError("protocol") }
+        sending = true
+        defer { sending = false }
         var frames = [try tx.seal(JSONSerialization.data(withJSONObject: message))]
         if tx.sequence >= 50_000 || epochStart.duration(to: .now) >= .seconds(600) {
             guard tx.epoch < UInt32.max else { throw WireError.sequence }

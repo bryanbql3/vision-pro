@@ -21,7 +21,7 @@ jobs:
         shell: bash
         working-directory: apps/ipad-native
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - uses: maxim-lobanov/setup-xcode@v1
@@ -54,7 +54,7 @@ jobs:
           xcrun xcresulttool get test-results summary --path build/Tests.xcresult | python3 -c '
           import json, sys
           s = json.load(sys.stdin)
-          if s["passedTests"] < 4 or s["failedTests"] or s["skippedTests"]:
+          if s["passedTests"] < 18 or s["failedTests"] or s["skippedTests"]:
               sys.exit("Incomplete XCTest suite")'
       - name: Package unsigned IPA
         run: |
@@ -63,9 +63,12 @@ jobs:
           cd build
           test -x Payload/VisionPro.app/VisionPro
           test ! -e Payload/VisionPro.app/_CodeSignature
+          test -f Payload/VisionPro.app/Frameworks/WebRTC.framework/WebRTC
+          plutil -lint Payload/VisionPro.app/Info.plist
+          plutil -extract MinimumOSVersion raw Payload/VisionPro.app/Info.plist | grep -Fx 17.0
           ditto -c -k --keepParent Payload VisionPro.ipa
           unzip -tq VisionPro.ipa
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: VisionPro-unsigned
           path: apps/ipad-native/build/VisionPro.ipa
