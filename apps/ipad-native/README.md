@@ -19,7 +19,7 @@ Le workflow [iPad native](../../.github/workflows/ipad-native.yml) s’exécute 
 
 ## Premier jumelage
 
-Démarrez l’agent Windows de cette version et ouvrez **Connecter un appareil**. Sur le même réseau, ouvrez **Jumelage** dans Record OS et sélectionnez le PC détecté. Saisissez les six chiffres qui apparaissent sur Windows, puis autorisez la demande sur le PC. L’application mémorise les empreintes après la validation du code et l’approbation Windows. Ce parcours nécessite une annonce Bonjour active et le port local 47800.
+Démarrez l’agent Windows et ouvrez **Connecter un appareil**. Sur le même réseau, ouvrez **Jumelage** dans Record OS et sélectionnez le PC détecté. Saisissez les six chiffres affichés sur Windows. Comparez ensuite le nombre de sécurité affiché sur les deux appareils, puis autorisez la demande sur le PC. L’application mémorise la clé de l’appareil et l’empreinte du PC après validation du code et approbation Windows. Ce parcours nécessite une annonce Bonjour active et le port local 47800.
 
 
 ## Session

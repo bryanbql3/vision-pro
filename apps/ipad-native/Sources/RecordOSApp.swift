@@ -17,8 +17,6 @@ struct VisionProApp: App {
 final class ClientModel: ObservableObject {
     @Published var computers = (try? Vault.computers()) ?? []
     @Published var pending: String?
-    @Published private(set) var waitingForCode = false
-    private var confirmingCode = false
     @Published var active: PC?
     @Published var busy = false
     @Published var error: String?
@@ -29,7 +27,7 @@ final class ClientModel: ObservableObject {
     private var signal: Signaling?
     private var attempt: Task<Void, Never>?
 
-    func connect(_ pc: PC, native: Bool = false) {
+    func connect(_ pc: PC, proof: PairProof? = nil) {
         disconnect()
         busy = true
         error = nil
@@ -40,11 +38,10 @@ final class ClientModel: ObservableObject {
                 let connection = try Signaling(pc: pc)
                 current = connection
                 signal = connection
-                try await connection.run(proof: nil, native: native) { [weak self] event in
+                try await connection.run(proof: proof) { [weak self] event in
                     guard let self, self.signal === connection else { return }
                     switch event {
                     case .pending(let sas, _):
-                        if native { self.waitingForCode = true }
                         self.pending = sas
                     case .paired: self.pending = nil
                     case .ready(let allowed):
@@ -63,23 +60,6 @@ final class ClientModel: ObservableObject {
                 if !Task.isCancelled, signal === current { report(error) }
             }
             if !Task.isCancelled, signal === current { disconnect() }
-        }
-    }
-
-    func verifyCode(_ code: String) {
-        guard waitingForCode, !confirmingCode, let connection = signal else { return }
-        confirmingCode = true
-        Task {
-            do {
-                try await connection.confirmNative(code)
-                if signal === connection { waitingForCode = false }
-            } catch {
-                if signal === connection {
-                    disconnect()
-                    report(error)
-                }
-            }
-            if signal === connection { confirmingCode = false }
         }
     }
 
@@ -130,8 +110,6 @@ final class ClientModel: ObservableObject {
         signal = nil
         active = nil
         pending = nil
-        waitingForCode = false
-        confirmingCode = false
         busy = false
     }
 }
@@ -139,24 +117,30 @@ final class ClientModel: ObservableObject {
 struct PairView: View {
     @EnvironmentObject var model: ClientModel
     @StateObject private var nearby = Nearby()
+    @State private var selectedPC: PC?
     @State private var code = ""
 
     var body: some View {
         Form {
-            if model.waitingForCode {
+            if let pc = selectedPC, !model.busy, model.active == nil, model.pending == nil {
                 Section {
                     SecureField(localized("Code du PC", "PC code"), text: $code)
                         .keyboardType(.numberPad)
                         .onChange(of: code) { _, value in
                             code = String(decoding: value.utf8.filter { (48...57).contains($0) }.prefix(6), as: UTF8.self)
                         }
-                    Button(localized("Valider le code", "Verify code")) {
-                        model.verifyCode(code)
+                    Button(localized("Connecter", "Connect")) {
+                        let proof = PairProof(kind: .code, secret: code)
                         code = ""
+                        model.connect(pc, proof: proof)
                     }.disabled(code.count != 6)
+                    Button(localized("Choisir un autre PC", "Choose another PC"), role: .cancel) {
+                        selectedPC = nil
+                        code = ""
+                    }
                 } footer: {
-                    Text(localized("Saisissez les six chiffres affichés sur Windows, puis autorisez la connexion sur le PC.",
-                                   "Enter the six digits shown on Windows, then allow the connection on the PC."))
+                    Text(localized("Saisissez le code affiché dans « Connecter un appareil » sur Windows. Comparez ensuite le nombre affiché et autorisez la connexion sur le PC.",
+                                   "Enter the code shown in Connect Device on Windows. Then compare the displayed number and allow the connection on the PC."))
                 }
             } else if let sas = model.pending, !sas.isEmpty {
                 Section {
@@ -169,20 +153,24 @@ struct PairView: View {
             if model.busy || model.active != nil {
                 if let pc = model.active {
                     Text(pc.name)
-                } else if !model.waitingForCode {
-                    ProgressView(model.pending == "" ? localized("Autorisez la connexion sur le PC.", "Allow the connection on the PC.") :
-                                                       localized("Connexion au PC…", "Connecting to PC…"))
+                } else {
+                    ProgressView(model.pending == nil ? localized("Connexion au PC…", "Connecting to PC…") :
+                                                       localized("Autorisez la connexion sur le PC.", "Allow the connection on the PC."))
                 }
                 Button(localized("Annuler", "Cancel"), role: .cancel) { model.disconnect() }
-            } else {
+            } else if selectedPC == nil {
                 Section {
                     if nearby.computers.isEmpty {
                         ProgressView(localized("Recherche de PC…", "Searching for PCs…"))
                     }
                     ForEach(nearby.computers) { pc in
                         Button {
-                            code = ""
-                            model.connect(pc, native: !model.computers.contains { $0.id == pc.id })
+                            if model.computers.contains(where: { $0.id == pc.id }) {
+                                model.connect(pc)
+                            } else {
+                                selectedPC = pc
+                                code = ""
+                            }
                         } label: {
                             Label(pc.name, systemImage: "desktopcomputer")
                         }
@@ -200,9 +188,6 @@ struct PairView: View {
         .onDisappear {
             nearby.stop()
             code = ""
-        }
-        .onChange(of: model.waitingForCode) { _, waiting in
-            if !waiting { code = "" }
         }
     }
 }
