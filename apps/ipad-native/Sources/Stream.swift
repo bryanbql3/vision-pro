@@ -91,7 +91,7 @@ final class Stream: NSObject, RTCDataChannelDelegate {
         else { throw SignalError("media") }
         let screen = UIScreen.main
         let bounds = screen.bounds.size
-        let profile = UserDefaults.standard.string(forKey: "quality") ?? "balanced"
+        let profile = UserDefaults.standard.string(forKey: "quality") ?? "low-latency"
         let settings = ["profile": profile, "resolution": "auto", "fps": "auto", "bitrate": "auto", "codec": "auto"]
         let display = ["width": min(8192, Int(bounds.width * screen.scale)),
                        "height": min(8192, Int(bounds.height * screen.scale)),

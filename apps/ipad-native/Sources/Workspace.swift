@@ -147,7 +147,7 @@ struct Workspace: View {
 
 private struct Preferences: View {
     @AppStorage("language") private var language = "fr"
-    @AppStorage("quality") private var quality = "balanced"
+    @AppStorage("quality") private var quality = "low-latency"
     @AppStorage("profile") private var profile = "Blender"
 
     var body: some View {

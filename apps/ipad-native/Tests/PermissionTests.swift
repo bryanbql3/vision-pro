@@ -11,5 +11,7 @@ final class PermissionTests: XCTestCase {
         XCTAssertTrue(ats["NSAllowsLocalNetworking"] as? Bool == true)
         XCTAssertNil(ats["NSAllowsArbitraryLoads"])
         XCTAssertTrue(info["UIApplicationSupportsIndirectInputEvents"] as? Bool == true)
+        let icons = try XCTUnwrap(info["CFBundleIcons"] as? [String: Any])
+        XCTAssertNotNil(icons["CFBundlePrimaryIcon"])
     }
 }
