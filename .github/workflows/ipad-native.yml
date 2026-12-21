@@ -1,0 +1,72 @@
+name: iPad native
+on:
+  push:
+    branches: [feature/ipad-native]
+  pull_request:
+    paths:
+      - apps/ipad-native/**
+      - agent/crates/vp-agent/tests/vectors.json
+      - .github/workflows/ipad-native.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/ipad-native
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.x'
+      - name: Generate project
+        run: |
+          xcodebuild -version | grep '^Xcode 26\.'
+          brew install xcodegen
+          xcodegen generate
+      - name: Build unsigned iOS application
+        run: |
+          xcodebuild -project VisionPro.xcodeproj -scheme VisionPro -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build/device CODE_SIGNING_ALLOWED=NO build
+      - name: Run XCTest on iPad
+        run: |
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime in sorted(devices, reverse=True):
+              if ".iOS-" in runtime:
+                  for d in devices[runtime]:
+                      if d["name"].startswith("iPad"):
+                          print(d["udid"])
+                          sys.exit(0)
+          sys.exit("No iPad simulator available")')
+          xcodebuild -project VisionPro.xcodeproj -scheme VisionPro -configuration Debug \
+            -destination "platform=iOS Simulator,id=$device" -derivedDataPath build/sim \
+            -parallel-testing-enabled NO -resultBundlePath build/Tests.xcresult test
+          xcrun xcresulttool get test-results summary --path build/Tests.xcresult | python3 -c '
+          import json, sys
+          s = json.load(sys.stdin)
+          if s["passedTests"] < 4 or s["failedTests"] or s["skippedTests"]:
+              sys.exit("Incomplete XCTest suite")'
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          ditto build/device/Build/Products/Release-iphoneos/VisionPro.app build/Payload/VisionPro.app
+          cd build
+          test -x Payload/VisionPro.app/VisionPro
+          test ! -e Payload/VisionPro.app/_CodeSignature
+          ditto -c -k --keepParent Payload VisionPro.ipa
+          unzip -tq VisionPro.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VisionPro-unsigned
+          path: apps/ipad-native/build/VisionPro.ipa
+          if-no-files-found: error
