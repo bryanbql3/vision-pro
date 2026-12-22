@@ -315,7 +315,7 @@ final class ClientModel: ObservableObject {
             appContext = AppContext(message: message)
         case "ring.config":
             if let document = RingDocument(message: message), let newer = WheelStore.merge(document) {
-                media?.command(newer.message)
+                media?.link.command(newer.message)
             }
         case "video.renegotiate":
             restartVideo()
@@ -324,7 +324,7 @@ final class ClientModel: ObservableObject {
     }
 
     /// An edit made on the iPad goes to the PC at once when a session is open.
-    func sendRing() { media?.command(WheelStore.document().message) }
+    func sendRing() { media?.link.command(WheelStore.document().message) }
 
     /// Asks the PC for a new picture (or none) inside the running session.
     func restartVideo() {
