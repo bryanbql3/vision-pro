@@ -93,6 +93,9 @@ pub struct CableOffer {
     pub t: String,
     pub video: VideoSettings,
     pub display: ClientDisplay,
+    /// The iPad wants to draw without receiving the picture.
+    #[serde(default)]
+    pub pictureless: bool,
 }
 
 impl CableOffer {
@@ -120,6 +123,8 @@ pub struct RtcOffer {
     pub video: VideoSettings,
     pub display: ClientDisplay,
     pub codecs: Vec<ClientCodec>,
+    #[serde(default)]
+    pub pictureless: bool,
 }
 
 impl RtcOffer {
@@ -207,6 +212,8 @@ pub struct AppliedVideo {
     pub target_kbps: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_reason: Option<String>,
+    /// No picture is sent; `width` and `height` are the size of the mapped display.
+    pub pictureless: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -246,4 +253,7 @@ pub enum ControlToAgent {
     Keyframe {},
     #[serde(rename = "app.watch")]
     AppWatch { enabled: bool },
+    /// A choice made in the iPad's wheel, for the add-on of the foreground application.
+    #[serde(rename = "app.command")]
+    AppCommand { command: String, value: String },
 }

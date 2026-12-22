@@ -136,6 +136,16 @@ async fn allow_usb_link(agent: tauri::State<'_, SharedAgent>, id: String) -> Res
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+fn blender_addon_status() -> Result<serde_json::Value, String> {
+    json(vp_agent::bridge::addon_status())
+}
+
+#[tauri::command]
+fn set_blender_addon(install: bool) -> Result<serde_json::Value, String> {
+    json(vp_agent::bridge::set_addon(install).map_err(|error| error.to_string())?)
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -202,6 +212,8 @@ fn main() {
             emergency_disconnect,
             unlock_sources,
             allow_usb_link,
+            blender_addon_status,
+            set_blender_addon,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Vision-Pro");

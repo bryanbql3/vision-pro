@@ -45,6 +45,7 @@ pub struct CableRequest {
     pub video: VideoSettings,
     pub display: ClientDisplay,
     pub device_name: String,
+    pub pictureless: bool,
 }
 
 pub struct CableStarted {

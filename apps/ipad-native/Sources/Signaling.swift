@@ -46,6 +46,8 @@ final class Signaling {
     enum Event {
         case pending(String, Int), paired, ready(Bool), answer(String, CGSize), cableAnswer(CGSize)
         case video(Data), control(Message), permission(Bool), ended(String)
+        /// Whether the PC sends no picture; comes just before the answer.
+        case picture(Bool)
     }
 
     private let pc: PC
@@ -273,8 +275,10 @@ final class Signaling {
                 event(.ready(permission == "control"))
             case "rtc.answer":
                 guard let sdp = message["sdp"] as? String else { throw WireError.malformed }
+                event(.picture(Self.pictureless(message)))
                 event(.answer(sdp, try Self.videoSize(message)))
             case "cable.answer":
+                event(.picture(Self.pictureless(message)))
                 event(.cableAnswer(try Self.videoSize(message)))
             case "cable.control":
                 guard let inner = message["m"] as? Message else { throw WireError.malformed }
@@ -295,6 +299,10 @@ final class Signaling {
             default: throw WireError.malformed
             }
         }
+    }
+
+    static func pictureless(_ message: Message) -> Bool {
+        (message["video"] as? Message)?["pictureless"] as? Bool ?? false
     }
 
     static func videoSize(_ message: Message) throws -> CGSize {

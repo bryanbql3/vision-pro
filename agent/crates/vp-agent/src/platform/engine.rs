@@ -164,7 +164,12 @@ impl MediaEngine for WindowsMediaEngine {
             .or_else(|| outputs.iter().find(|o| o.primary))
             .or(outputs.first())
             .ok_or_else(|| anyhow::anyhow!("no display is available for capture"))?;
-        let size = codec::resolve_size(&video, (output.width(), output.height()), &offer.display);
+        let pictureless = offer.pictureless || !settings.display.send_video;
+        let size = if pictureless {
+            (output.width(), output.height())
+        } else {
+            codec::resolve_size(&video, (output.width(), output.height()), &offer.display)
+        };
         let fps = codec::resolve_fps(&video, output.refresh_hz, offer.display.refresh_hz);
         let kbps = codec::resolve_bitrate(&video, size, fps, choice.codec);
 
@@ -216,6 +221,7 @@ impl MediaEngine for WindowsMediaEngine {
                 initial_bitrate_kbps,
                 floor_kbps: 0,
                 outstanding: None,
+                pictureless,
             },
             video_tx,
             events_tx,
@@ -247,9 +253,13 @@ impl MediaEngine for WindowsMediaEngine {
             width: size.0,
             height: size.1,
             fps,
-            target_kbps: kbps,
+            target_kbps: if pictureless { 0 } else { kbps },
             fallback_reason: choice.fallback_reason,
+            pictureless,
         };
+        if pictureless {
+            context.info.write().video = Some(applied.clone());
+        }
         tracing::info!(device = %request.device_name, codec = choice.codec.as_str(), encoder = %applied.encoder, "streaming session starting");
         Ok(MediaStarted {
             answer_sdp,
@@ -296,7 +306,12 @@ impl MediaEngine for WindowsMediaEngine {
             .or_else(|| outputs.iter().find(|o| o.primary))
             .or(outputs.first())
             .ok_or_else(|| anyhow::anyhow!("no display is available for capture"))?;
-        let size = codec::resolve_size(&video, (output.width(), output.height()), &request.display);
+        let pictureless = request.pictureless || !settings.display.send_video;
+        let size = if pictureless {
+            (output.width(), output.height())
+        } else {
+            codec::resolve_size(&video, (output.width(), output.height()), &request.display)
+        };
         let fps = codec::resolve_fps(&video, output.refresh_hz, request.display.refresh_hz);
         let mut kbps = codec::resolve_bitrate(&video, size, fps, choice.codec);
         if video.bitrate == BitrateMode::Auto {
@@ -322,6 +337,7 @@ impl MediaEngine for WindowsMediaEngine {
                 initial_bitrate_kbps: u32::MAX,
                 floor_kbps: CABLE_FLOOR_KBPS,
                 outstanding: Some(outstanding.clone()),
+                pictureless,
             },
             video_tx,
             events_tx,
@@ -337,8 +353,9 @@ impl MediaEngine for WindowsMediaEngine {
             width: size.0,
             height: size.1,
             fps,
-            target_kbps: kbps,
+            target_kbps: if pictureless { 0 } else { kbps },
             fallback_reason: None,
+            pictureless,
         };
         context.info.write().video = Some(applied.clone());
 

@@ -130,18 +130,14 @@ private struct HomeView: View {
         return HStack(spacing: 18) {
             Image(systemName: "cable.connector")
                 .font(.system(size: 34, weight: .medium))
-                .foregroundStyle(peer == nil ? Color.secondary : Color.green)
+                .foregroundStyle(peer == nil ? Color.secondary : Color.white)
                 .frame(width: 54)
             VStack(alignment: .leading, spacing: 4) {
                 Text(peer.map { localized("Câble USB · \($0.name)", "USB cable · \($0.name)") }
                      ?? localized("Câble USB", "USB cable"))
                     .font(.title3.bold())
-                Text(peer == nil
-                     ? localized("Branchez l’iPad au PC avec un câble USB‑C et ouvrez Vision-Pro sur Windows. Sans câble, le Wi‑Fi prend le relais.",
-                                 "Plug the iPad into the PC with a USB‑C cable and open Vision-Pro on Windows. Without a cable, Wi‑Fi takes over.")
-                     : paired
-                        ? localized("Liaison directe prête : latence minimale, sans réseau.", "Direct link ready: lowest latency, no network.")
-                        : localized("PC détecté par le câble. Jumelez-le une première fois.", "PC found on the cable. Pair it once."))
+                Text(peer == nil ? localized("Non branché", "Not plugged in")
+                     : paired ? localized("Prêt", "Ready") : localized("À jumeler", "Not paired yet"))
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
@@ -185,7 +181,7 @@ private struct HomeView: View {
                     Text(pc.name).font(.headline).foregroundStyle(.primary)
                     Label(onCable ? localized("Câble USB", "USB cable") : localized("Wi‑Fi local", "Local Wi‑Fi"),
                           systemImage: onCable ? "cable.connector" : "wifi")
-                        .font(.subheadline).foregroundStyle(onCable ? Color.green : Color.secondary)
+                        .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Image(systemName: "arrow.right.circle.fill").font(.title2)
@@ -229,9 +225,6 @@ struct PairView: View {
                     }
                 } header: {
                     Text(pc.name)
-                } footer: {
-                    Text(localized("Saisissez le code affiché dans « Connecter un appareil » sur Windows. Comparez ensuite le nombre affiché et autorisez la connexion sur le PC.",
-                                   "Enter the code shown in Connect Device on Windows. Then compare the displayed number and allow the connection on the PC."))
                 }
             } else if let sas = model.pending, !sas.isEmpty {
                 Section {
@@ -258,9 +251,6 @@ struct PairView: View {
                     ForEach(nearby.computers) { row($0, symbol: "wifi") }
                 } header: {
                     Text(localized("PC sur le réseau local", "PCs on the local network"))
-                } footer: {
-                    Text(localized("Ouvrez « Connecter un appareil » sur Windows. Reliez le câble, ou placez le PC et l’iPad sur le même réseau.",
-                                   "Open Connect Device on Windows. Plug in the cable, or put the PC and iPad on the same network."))
                 }
             }
             if let error = model.error { Text(error).foregroundStyle(.red) }
@@ -289,12 +279,13 @@ struct PairView: View {
 private struct Preferences: View {
     @AppStorage("language") private var language = "fr"
     @AppStorage("quality") private var quality = "low-latency"
-    @AppStorage("profile") private var profile = "Blender"
+    @AppStorage("appProfile") private var profile = "auto"
+    @AppStorage("pictureless") private var pictureless = false
     @AppStorage("connection") private var connection = ConnectionPreference.auto.rawValue
     @AppStorage("autoConnect") private var autoConnect = true
     @AppStorage("palmRejection") private var palmRejection = true
     @AppStorage("pencilDoubleTap") private var doubleTap = PencilAction.eraser.rawValue
-    @AppStorage("pencilSqueeze") private var squeeze = PencilAction.rightClick.rawValue
+    @AppStorage("pencilSqueeze") private var squeeze = PencilAction.wheel.rawValue
     @AppStorage("toolbarRight") private var toolbarRight = false
     @ObservedObject private var pencil = PencilMonitor.shared
 
@@ -306,11 +297,9 @@ private struct Preferences: View {
                 }
                 Toggle(localized("Se connecter dès que le câble est branché", "Connect as soon as the cable is plugged in"),
                        isOn: $autoConnect)
+                Toggle(localized("Sans vidéo (tablette graphique)", "No picture (drawing tablet)"), isOn: $pictureless)
             } header: {
                 Text(localized("Connexion", "Connection"))
-            } footer: {
-                Text(localized("En automatique, le câble USB passe en premier. S’il ne répond pas, l’app utilise le Wi‑Fi local.",
-                               "In automatic mode the USB cable comes first. If it does not answer, the app uses local Wi‑Fi."))
             }
             Section {
                 LabeledContent(localized("Stylet détecté", "Detected Pencil"), value: pencil.traits.model)
@@ -327,9 +316,6 @@ private struct Preferences: View {
                 Button(localized("Refaire la détection", "Detect again")) { pencil.reset() }
             } header: {
                 Text("Apple Pencil")
-            } footer: {
-                Text(localized("iPadOS ne communique pas le modèle du stylet : il est déduit des fonctions utilisées pendant une session.",
-                               "iPadOS does not report the Pencil model: it is deduced from the features used during a session."))
             }
             Section(localized("Session", "Session")) {
                 Picker(localized("Qualité", "Quality"), selection: $quality) {
@@ -339,8 +325,10 @@ private struct Preferences: View {
                     Text(localized("Économie d’énergie", "Battery saver")).tag("battery-saver")
                 }
                 Picker(localized("Application", "Application"), selection: $profile) {
-                    ForEach(["Blender", "Maya", "Photoshop"], id: \.self) { Text($0) }
+                    Text(localized("Automatique", "Automatic")).tag("auto")
+                    ForEach(CreativeApp.allCases) { Text($0.title).tag($0.rawValue) }
                 }
+                Button(localized("Réinitialiser la roue", "Reset the wheel")) { WheelStore.reset() }
                 Toggle(localized("Barre d’outils à droite (gaucher)", "Toolbar on the right (left-handed)"), isOn: $toolbarRight)
                 Picker(localized("Langue", "Language"), selection: $language) {
                     Text("Français").tag("fr")
@@ -375,7 +363,8 @@ private struct SessionScreen: View {
 
 private struct SessionView: View {
     @EnvironmentObject private var model: ClientModel
-    @AppStorage("profile") private var profile = "Blender"
+    @AppStorage("appProfile") private var profile = "auto"
+    @AppStorage("pictureless") private var pictureless = false
     @AppStorage("toolbarRight") private var toolbarRight = false
     let session: LiveSession
     @StateObject private var controller: InputController
@@ -395,10 +384,22 @@ private struct SessionView: View {
             .ignoresSafeArea()
             .overlay(alignment: .top) { status }
             .overlay(alignment: toolbarRight ? .trailing : .leading) { toolbar }
+            .overlay { WheelView(controller: controller) }
+            .animation(.snappy(duration: 0.18), value: controller.wheel == nil)
+            .onAppear { controller.follow(model.detected, model.appContext) }
+            .onChange(of: model.detected) { _, value in controller.follow(value, model.appContext) }
+            .onChange(of: model.appContext) { _, value in controller.follow(model.detected, value) }
+            .onChange(of: profile) { _, _ in controller.follow(model.detected, model.appContext) }
     }
 
     @ViewBuilder private var picture: some View {
-        if let track = session.track {
+        if model.pictureless {
+            // Drawing tablet: the outline is the PC screen.
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(white: 0.06))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.16)))
+                .aspectRatio(model.display, contentMode: .fit)
+        } else if let track = session.track {
             VideoSurface(track: track)
         } else if let cable = session.cable {
             CableVideoView(stream: cable)
@@ -408,8 +409,10 @@ private struct SessionView: View {
     private var status: some View {
         HStack(spacing: 8) {
             Image(systemName: session.cable == nil ? "wifi" : "cable.connector")
-                .foregroundStyle(session.cable == nil ? Color.cyan : Color.green)
             Text(session.cable == nil ? "Wi‑Fi" : localized("Câble USB", "USB cable"))
+            if controller.app != .other {
+                Text(controller.app.title).foregroundStyle(.secondary)
+            }
             if let latency = model.latency { Text("\(latency) ms").monospacedDigit().foregroundStyle(.secondary) }
         }
         .font(.footnote.weight(.semibold))
@@ -426,8 +429,9 @@ private struct SessionView: View {
                 withAnimation(.smooth) { shown.toggle() }
             }
             if shown {
-                key("arrow.uturn.backward", localized("Annuler", "Undo")) { controller.combo([17, 90]) }
-                key("arrow.uturn.forward", localized("Rétablir", "Redo")) { controller.combo([17, 89]) }
+                key("circle.grid.cross", localized("Roue", "Wheel")) { controller.openWheel(at: nil) }
+                key("arrow.uturn.backward", localized("Annuler", "Undo")) { controller.combo(controller.app.undoKeys) }
+                key("arrow.uturn.forward", localized("Rétablir", "Redo")) { controller.combo(controller.app.redoKeys) }
                 latch("shift", "Shift", 16)
                 latch("control", "Ctrl", 17)
                 latch("alt", "Alt", 18)
@@ -438,7 +442,12 @@ private struct SessionView: View {
                 key("keyboard", localized("Clavier", "Keyboard"), active: controller.keyboard) {
                     controller.keyboard.toggle()
                 }
-                key("viewfinder", profile) { controller.frameSelection() }
+                key("viewfinder", localized("Cadrer", "Frame")) { controller.frameSelection() }
+                key(model.pictureless ? "rectangle.slash" : "rectangle.on.rectangle",
+                    localized("Sans vidéo", "No picture"), active: model.pictureless) {
+                    pictureless = !model.pictureless
+                    model.restartVideo()
+                }
                 key("xmark", localized("Quitter", "Exit")) { model.disconnect() }
             }
         }

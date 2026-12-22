@@ -48,3 +48,11 @@ Les tests couvrent les vecteurs cryptographiques, les erreurs, les états, le QR
 Le modèle de l’Apple Pencil n’est pas communiqué par iPadOS : l’app le déduit des fonctions observées (pression, survol, double toucher, serrage, rotation).
 
 Vérifier sur matériel le câble et le débit, le premier jumelage et la reconnexion, les certificats réels, la découverte Bonjour, le scan, la vidéo Metal, HEVC et AV1, les périphériques, la pression et l’inclinaison du Pencil. Les raccourcis interceptés par iOS peuvent ne pas être transmis. La saisie clavier suit les codes physiques HID. Le curseur distant utilise une forme unique. Aucun relais Internet, serveur TURN ni gestion graphique de rotation de clé n’est fourni.
+
+## Tool wheel and application presets
+
+- The wheel opens with an Apple Pencil Pro squeeze, the toolbar button, or a double tap if chosen in
+  the settings. Long-press a seat to replace its shortcut.
+- The PC reports the application in front (Blender, Maya, ZBrush, Photoshop) and the wheel follows.
+- Blender modes and brushes need the add-on installed from Windows: Input → Blender module.
+- "No picture" turns the iPad into a drawing tablet (also available in Windows: Display).

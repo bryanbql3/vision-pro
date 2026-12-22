@@ -1,6 +1,6 @@
 [package]
 name = "vision-pro"
-version = "0.2.0"
+version = "0.3.0"
 description = "Vision-Pro Windows desktop agent"
 edition = "2021"
 license = "Proprietary"

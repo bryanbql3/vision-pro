@@ -48,7 +48,10 @@ enum StreamOffer {
         let display = ["width": min(8192, Int(bounds.width * screen.scale)),
                        "height": min(8192, Int(bounds.height * screen.scale)),
                        "refreshHz": screen.maximumFramesPerSecond]
-        return ["t": type, "video": settings, "display": display]
+        var message: Message = ["t": type, "video": settings, "display": display]
+        // Only said when true, so that an older PC still accepts the offer.
+        if UserDefaults.standard.bool(forKey: "pictureless") { message["pictureless"] = true }
+        return message
     }
 }
 

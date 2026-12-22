@@ -210,6 +210,9 @@ pub(crate) struct State {
     pending_shapes: Vec<CursorShape>,
     app_watch: bool,
     pub(crate) last_app: Option<String>,
+    /// Process of the foreground application, and what its add-on last reported.
+    app_pid: Option<u32>,
+    last_context: Option<crate::bridge::AppState>,
     rtt_ms: Option<f32>,
     pub(crate) sent_bytes: (u64, Instant, u32),
     pub(crate) pending_control: Vec<String>,
@@ -240,6 +243,8 @@ impl State {
             pending_shapes: vec![],
             app_watch,
             last_app: None,
+            app_pid: None,
+            last_context: None,
             rtt_ms: None,
             sent_bytes: (0, Instant::now(), 0),
             pending_control: vec![],
@@ -260,6 +265,7 @@ impl State {
             queue_shape(self, &shape);
         }
         self.last_app = None;
+        self.last_context = None;
     }
 }
 
@@ -651,6 +657,20 @@ pub(crate) fn handle_control(state: &mut State, data: &[u8]) {
         ControlToAgent::AppWatch { enabled } => {
             state.app_watch = enabled && state.ctx.settings.input.detect_active_app;
             state.last_app = None;
+            state.last_context = None;
+        }
+        ControlToAgent::AppCommand { command, value } => {
+            // It changes what the application does: same rule as any other input.
+            if !state.ctx.control_allowed.load(Ordering::Relaxed) {
+                return;
+            }
+            if let (Some(pid), Some(_)) = (state.app_pid, &state.last_context) {
+                if crate::bridge::send_command(&crate::bridge::directory(), pid, &command, &value)
+                    .is_err()
+                {
+                    state.invalid_input += 1;
+                }
+            }
         }
     }
 }
@@ -768,13 +788,27 @@ pub(crate) fn periodic(state: &mut State) {
         (state.ctx.on_change)();
     }
     if state.app_watch && state.control_open {
-        let exe = crate::platform::system::foreground_executable();
+        let foreground = crate::platform::system::foreground_process();
+        state.app_pid = foreground.as_ref().map(|(pid, _)| *pid);
+        let exe = foreground.map(|(_, exe)| exe);
         if exe != state.last_app {
+            state.last_context = None;
             if let Some(name) = &exe {
                 state.pending_control.push(json!({ "t": "app.active", "exe": name, "profile": crate::platform::system::profile_for(name) }).to_string());
                 state.ctx.info.write().active_app = Some(name.clone());
             }
             state.last_app = exe;
+        }
+        let context = state
+            .app_pid
+            .and_then(|pid| crate::bridge::read_state(&crate::bridge::directory(), pid));
+        if context != state.last_context {
+            let message = match &context {
+                Some(c) => json!({ "t": "app.context", "mode": c.mode, "brush": c.brush, "recent": c.recent }),
+                None => json!({ "t": "app.context" }),
+            };
+            state.pending_control.push(message.to_string());
+            state.last_context = context;
         }
     }
 }

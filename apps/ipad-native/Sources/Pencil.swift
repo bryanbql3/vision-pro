@@ -2,15 +2,16 @@ import Foundation
 
 /// What a double-tap or a squeeze on the Apple Pencil does on the PC.
 enum PencilAction: String, CaseIterable, Identifiable {
-    case eraser, rightClick = "right-click", undo, redo, none
+    case wheel, eraser, rightClick = "right-click", undo, redo, none
 
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .wheel: return localized("Roue des outils", "Tool wheel")
         case .eraser: return localized("Gomme / stylet", "Eraser / pen")
         case .rightClick: return localized("Clic droit", "Right click")
         case .undo: return localized("Annuler (Ctrl+Z)", "Undo (Ctrl+Z)")
-        case .redo: return localized("Rétablir (Ctrl+Y)", "Redo (Ctrl+Y)")
+        case .redo: return localized("Rétablir", "Redo")
         case .none: return localized("Rien", "Nothing")
         }
     }

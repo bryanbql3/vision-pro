@@ -39,6 +39,8 @@ pub struct PipelineConfig {
     pub floor_kbps: u32,
     /// Cable flow control: encoding pauses while this many frames are unacknowledged.
     pub outstanding: Option<Arc<AtomicU32>>,
+    /// Drawing tablet without a picture: only map input onto the display.
+    pub pictureless: bool,
 }
 
 enum Encoder {
@@ -137,9 +139,58 @@ pub fn spawn(
             mf_encoder::com_init_thread();
             mf_encoder::ensure_media_foundation();
             let _wake = config.prevent_sleep.then(super::system::WakeLock::acquire);
-            run(config, video, events, commands, display_rect, stats);
+            if config.pictureless {
+                map_only(config, video, events, commands, display_rect);
+            } else {
+                run(config, video, events, commands, display_rect, stats);
+            }
         })
         .expect("capture thread")
+}
+
+/// No capture and no encoder: keeps the input mapped onto the chosen display until stopped.
+/// `_video` stays open so that the session does not mistake silence for a dead pipeline.
+fn map_only(
+    config: PipelineConfig,
+    _video: tokio::sync::mpsc::Sender<EncodedVideo>,
+    events: tokio::sync::mpsc::Sender<PipelineEvent>,
+    commands: Receiver<PipelineCommand>,
+    display_rect: SharedRect,
+) {
+    let mut display_id = config.display_id;
+    loop {
+        let outputs = gpu::outputs();
+        if let Some(output) = display_id
+            .as_ref()
+            .and_then(|id| outputs.iter().find(|o| &o.id == id))
+            .or_else(|| outputs.iter().find(|o| o.primary))
+            .or(outputs.first())
+        {
+            *display_rect.write() = output.rect;
+        }
+        loop {
+            match commands.recv_timeout(Duration::from_secs(2)) {
+                Ok(PipelineCommand::Stop)
+                | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
+                Ok(PipelineCommand::SelectDisplay(id)) => {
+                    if outputs.iter().any(|o| o.id == id) {
+                        display_id = Some(id);
+                        break;
+                    }
+                }
+                Ok(_) => {
+                    if events.is_closed() {
+                        return;
+                    }
+                }
+                // A resolution change moves the display: look at it again.
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => break,
+            }
+        }
+        if events.is_closed() {
+            return;
+        }
+    }
 }
 
 fn run(
@@ -247,6 +298,7 @@ fn run(
                 fps,
                 target_kbps: encoder.bitrate(),
                 fallback_reason: fallback,
+                pictureless: false,
             };
             Ok((gpu, duplicator, converter, encoder, applied))
         })();

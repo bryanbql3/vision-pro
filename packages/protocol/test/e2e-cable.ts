@@ -265,6 +265,28 @@ try {
   }
   console.log('✓ control messages and input travel through the cable');
 
+  // A drawing tablet without a picture: the PC still answers, maps input and sends no video.
+  const offer = { t: 'cable.offer', video: { profile: 'low-latency', resolution: 'auto', fps: 'auto', bitrate: 'auto', codec: 'auto' }, display: { width: 2388, height: 1668, refreshHz: 120 } };
+  answer = undefined;
+  ipad.sendJson({ ...offer, pictureless: true });
+  while (!answer) await read();
+  assert.equal((answer as Record<string, any>).video.pictureless, true);
+  const silentFrom = videos.length;
+  control.length = 0;
+  ipad.sendJson({ t: 'cable.control', m: { t: 'app.command', command: 'brush', value: 'Grab' } });
+  ipad.sendJson({ t: 'cable.control', m: { t: 'ping', id: 8, t0: 1 } });
+  while (!control.includes('pong')) await read();
+  assert.equal(videos.length, silentFrom, 'no picture in drawing-tablet mode');
+  console.log('✓ drawing-tablet mode: answered, pong received, no video');
+
+  // And the picture comes back on demand.
+  answer = undefined;
+  ipad.sendJson(offer);
+  while (!answer || videos.length === silentFrom) await read();
+  assert.equal((answer as Record<string, any>).video.pictureless, false);
+  ack(videos.at(-1)!);
+  console.log('✓ the picture comes back');
+
   // Without acknowledgements the PC must stop sending instead of queueing old pictures.
   const stalledFrom = videos.length;
   const stopAt = Date.now() + 1500;

@@ -280,6 +280,8 @@ pub struct DisplaySettings {
     /// Display streamed by default; `None` = primary display.
     pub display_id: Option<String>,
     pub prevent_sleep: bool,
+    /// Off: the tablet is a pure drawing tablet, no picture of this PC is sent to it.
+    pub send_video: bool,
 }
 
 impl Default for DisplaySettings {
@@ -287,6 +289,7 @@ impl Default for DisplaySettings {
         Self {
             display_id: None,
             prevent_sleep: true,
+            send_video: true,
         }
     }
 }

@@ -97,6 +97,8 @@ final class CableStream: MediaLink {
 
     /// Asks the PC to start encoding for this screen.
     func start() throws {
+        waitingForKeyframe = true
+        layer.sampleBufferRenderer.flush()
         try signal?.offer(StreamOffer.message(type: "cable.offer"))
     }
 

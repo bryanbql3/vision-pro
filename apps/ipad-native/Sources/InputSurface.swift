@@ -10,6 +10,12 @@ final class InputController: ObservableObject {
     @Published private(set) var held: Set<UInt16> = []
     @Published private(set) var eraser = false
     @Published var keyboard = false
+    @Published var wheel: WheelState?
+    @Published private(set) var detected: CreativeApp?
+    @Published private(set) var reported: AppContext?
+    @Published private(set) var brushes: [String] = []
+    /// Size of the drawing surface, to keep the wheel on screen.
+    var area = CGSize(width: 1024, height: 768)
 
     init(media: any MediaLink) {
         self.media = media
@@ -37,26 +43,100 @@ final class InputController: ObservableObject {
         send { $0.key(modifier, down: down) }
     }
 
+    // MARK: Wheel and application presets
+
+    /// Forced application from the settings, or "auto" to follow the PC.
+    private var choice: String { UserDefaults.standard.string(forKey: "appProfile") ?? "auto" }
+
+    var app: CreativeApp { CreativeApp.current(choice: choice, detected: detected) }
+
+    /// The Blender add-on's report, only while the wheel is shaped for Blender.
+    var context: AppContext? { app == .blender ? reported : nil }
+
+    var pages: [WheelPage] {
+        WheelCatalog.pages(app: app, context: context, brushes: brushes).map { WheelStore.applied(to: $0) }
+    }
+
+    func follow(_ detected: CreativeApp?, _ context: AppContext?) {
+        let previous = (app, self.context?.mode)
+        self.detected = detected
+        reported = context
+        if let context, context.mode.hasPrefix("PAINT") || context.mode == "SCULPT" {
+            let key = "brushSlots.\(context.mode)"
+            let seed = context.mode == "SCULPT" ? WheelCatalog.sculptBrushes : []
+            let stored = UserDefaults.standard.stringArray(forKey: key) ?? seed
+            brushes = BrushSlots.merge(stored, recent: context.recent)
+            UserDefaults.standard.set(brushes, forKey: key)
+        }
+        // Another application or mode: the first page is the relevant one again.
+        if previous != (app, self.context?.mode), wheel != nil {
+            wheel?.page = 0
+            wheel?.highlight = nil
+        }
+    }
+
+    func openWheel(at point: CGPoint?) {
+        let center = point ?? CGPoint(x: area.width / 2, y: area.height / 2)
+        release()
+        wheel = WheelState(center: WheelGeometry.clamp(center, in: area))
+    }
+
+    func closeWheel() { wheel = nil }
+
+    func nextPage() {
+        wheel?.page += 1
+        wheel?.highlight = nil
+    }
+
+    /// Redraws after a shortcut was edited.
+    func refresh() { objectWillChange.send() }
+
+    func seat(at point: CGPoint) -> Int? {
+        guard let wheel else { return nil }
+        let pages = pages
+        return WheelGeometry.index(at: point, center: wheel.center, count: pages[wheel.page % pages.count].items.count)
+    }
+
+    func choose(seat index: Int) {
+        guard let wheel else { return }
+        let pages = pages
+        choose(pages[wheel.page % pages.count].items[index])
+    }
+
+    func choose(_ item: WheelItem) {
+        closeWheel()
+        switch item.action {
+        case .keys(let steps):
+            Task {
+                for (index, step) in steps.enumerated() {
+                    // Menus typed letter by letter need a moment to open.
+                    if index > 0 { try? await Task.sleep(for: .milliseconds(60)) }
+                    combo(step)
+                }
+            }
+        case .command(let command, let value):
+            media.command(["t": "app.command", "command": command, "value": value])
+        case .undo: combo(app.undoKeys)
+        case .redo: combo(app.redoKeys)
+        case .eraser: eraser.toggle()
+        }
+    }
+
     func perform(_ action: PencilAction, at point: CGPoint?) {
         switch action {
+        case .wheel: break // The surface opens it where the Pencil is.
         case .eraser: eraser.toggle()
         case .rightClick:
             guard let point else { return }
             send { $0.button(1, down: true, at: point) }
             send { $0.button(1, down: false, at: point) }
-        case .undo: combo([17, 90])
-        case .redo: combo([17, 89])
+        case .undo: combo(app.undoKeys)
+        case .redo: combo(app.redoKeys)
         case .none: break
         }
     }
 
-    func frameSelection() {
-        switch UserDefaults.standard.string(forKey: "profile") {
-        case "Maya": combo([70])
-        case "Photoshop": combo([17, 48])
-        default: combo([110])
-        }
-    }
+    func frameSelection() { combo(app.frameKeys) }
 
     func release() {
         held.removeAll()
@@ -110,6 +190,8 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
     private var lastPencil = Date.distantPast
     private var lastPoint: CGPoint?
     private var hovering = false
+    private var hoverPoint: CGPoint?
+    private var squeezeOpened = false
     private let cursor = UIImageView(image: UIImage(systemName: "arrow.up.left"))
     private let catcher = KeyboardCatcher()
 
@@ -189,8 +271,19 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
         !pencils.isEmpty || hovering || Date().timeIntervalSince(lastPencil) < 0.4
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        controller.area = bounds.size
+    }
+
     @objc private func hover(_ event: UIHoverGestureRecognizer) {
         let location = event.location(in: self)
+        hoverPoint = event.state == .began || event.state == .changed ? location : nil
+        // The wheel is up: the PC cursor stays where the shortcut must apply.
+        if controller.wheel != nil {
+            hovering = false
+            return
+        }
         let p = unit(location)
         let over = event.zOffset > 0
         switch event.state {
@@ -238,7 +331,15 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
 
     private func doubleTapped() {
         PencilMonitor.shared.saw([.used, .doubleTap])
-        controller.perform(action("pencilDoubleTap", .eraser), at: lastPoint)
+        run(action("pencilDoubleTap", .eraser))
+    }
+
+    private func run(_ chosen: PencilAction) {
+        if chosen == .wheel {
+            if controller.wheel == nil { controller.openWheel(at: hoverPoint) } else { controller.closeWheel() }
+        } else {
+            controller.perform(chosen, at: lastPoint)
+        }
     }
 
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) { doubleTapped() }
@@ -250,9 +351,26 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
 
     @available(iOS 17.5, *)
     func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
-        guard squeeze.phase == .ended else { return }
-        PencilMonitor.shared.saw([.used, .squeeze])
-        controller.perform(action("pencilSqueeze", .rightClick), at: lastPoint)
+        let chosen = action("pencilSqueeze", .wheel)
+        let location = squeeze.hoverPose?.location ?? hoverPoint
+        if squeeze.phase == .ended { PencilMonitor.shared.saw([.used, .squeeze]) }
+        guard chosen == .wheel else {
+            if squeeze.phase == .ended { controller.perform(chosen, at: lastPoint) }
+            return
+        }
+        // Squeeze, point at a tool, let go. A short squeeze leaves the wheel open.
+        switch squeeze.phase {
+        case .began:
+            squeezeOpened = controller.wheel == nil
+            if squeezeOpened { controller.openWheel(at: location) }
+        case .changed:
+            if let location { controller.wheel?.highlight = controller.seat(at: location) }
+        case .ended:
+            if let location, let seat = controller.seat(at: location) { controller.choose(seat: seat) }
+            else if !squeezeOpened { controller.closeWheel() }
+        default:
+            controller.closeWheel()
+        }
     }
 
     // MARK: Contacts

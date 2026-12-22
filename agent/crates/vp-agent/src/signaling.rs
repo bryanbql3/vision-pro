@@ -872,6 +872,7 @@ async fn run_session<T: SignalTransport>(
                                 video: offer.video,
                                 display: offer.display,
                                 device_name: record.name.clone(),
+                                pictureless: offer.pictureless,
                             };
                             let engine = core.media.clone();
                             let started = tokio::task::spawn_blocking(move || engine.start_cable(request, context)).await;

@@ -22,6 +22,11 @@ pub fn enable_dpi_awareness() {
 
 /// Lower-case executable name of the foreground window's process, e.g. `blender.exe`.
 pub fn foreground_executable() -> Option<String> {
+    foreground_process().map(|(_, exe)| exe)
+}
+
+/// Process id and lower-case executable name of the foreground window.
+pub fn foreground_process() -> Option<(u32, String)> {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.0.is_null() {
@@ -44,7 +49,9 @@ pub fn foreground_executable() -> Option<String> {
         let _ = CloseHandle(process);
         result.ok()?;
         let path = String::from_utf16_lossy(&buffer[..size as usize]);
-        path.rsplit(['\\', '/']).next().map(|s| s.to_lowercase())
+        path.rsplit(['\\', '/'])
+            .next()
+            .map(|s| (pid, s.to_lowercase()))
     }
 }
 

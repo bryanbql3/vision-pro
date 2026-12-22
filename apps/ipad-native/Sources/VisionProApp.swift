@@ -83,6 +83,11 @@ final class ClientModel: ObservableObject {
     @Published private(set) var inSession = false
     @Published private(set) var latency: Int?
     @Published private(set) var display = CGSize(width: 16, height: 9)
+    /// The PC sends no picture: the iPad is a drawing tablet.
+    @Published private(set) var pictureless = false
+    /// Creative application in front on the PC, and what its add-on reports.
+    @Published private(set) var detected: CreativeApp?
+    @Published private(set) var appContext: AppContext?
     let cable = CableBridge()
 
     private var signal: Signaling?
@@ -227,6 +232,7 @@ final class ClientModel: ObservableObject {
         case .answer(let sdp, let size):
             display = size
             accept(sdp)
+        case .picture(let hidden): pictureless = hidden
         case .cableAnswer(let size):
             display = size
             if let cableStream {
@@ -298,19 +304,33 @@ final class ClientModel: ObservableObject {
                 latency = max(0, Int((Date().timeIntervalSince1970 * 1000 - sent).rounded()))
             }
         case "video.applied":
-            if let size = try? Signaling.videoSize(message) { display = size }
-        case "video.renegotiate":
-            if let cableStream {
-                try? cableStream.start()
-            } else if let stream {
-                let allowed = stream.allowed
-                mediaTask?.cancel()
-                stream.close()
-                self.stream = nil
-                media = nil
-                begin(connection, allowed: allowed)
+            if let size = try? Signaling.videoSize(message) {
+                display = size
+                pictureless = Signaling.pictureless(message)
             }
+        case "app.active":
+            // Another window (the desktop, a browser) keeps the last creative application.
+            if let app = (message["profile"] as? String).flatMap(CreativeApp.init(rawValue:)) { detected = app }
+        case "app.context":
+            appContext = AppContext(message: message)
+        case "video.renegotiate":
+            restartVideo()
         default: break
+        }
+    }
+
+    /// Asks the PC for a new picture (or none) inside the running session.
+    func restartVideo() {
+        guard let connection = signal else { return }
+        if let cableStream {
+            try? cableStream.start()
+        } else if let stream {
+            let allowed = stream.allowed
+            mediaTask?.cancel()
+            stream.close()
+            self.stream = nil
+            media = nil
+            begin(connection, allowed: allowed)
         }
     }
 
@@ -335,6 +355,8 @@ final class ClientModel: ObservableObject {
         cableStream = nil
         media = nil
         latency = nil
+        detected = nil
+        appContext = nil
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
