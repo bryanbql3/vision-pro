@@ -102,8 +102,14 @@ final class Pad: UIView, UIPointerInteractionDelegate {
                         atan2(axis * cos(altitude), sin(altitude)) * 180 / .pi
                     }
                     let force = phase >= 3 ? 0 : point.force / max(0.001, point.maximumPossibleForce)
+                    let roll: CGFloat
+                    if #available(iOS 17.5, *) {
+                        roll = point.rollAngle * 180 / .pi
+                    } else {
+                        roll = 0
+                    }
                     let packet = encoder.pen(phase, at: unit(point.preciseLocation(in: self)), pressure: force,
-                                             tilt: CGPoint(x: tilt(vector.dx), y: tilt(vector.dy)))
+                                             tilt: CGPoint(x: tilt(vector.dx), y: tilt(vector.dy)), twist: roll)
                     stream.input(packet, fast: false)
                 }
             case .indirectPointer, .indirect:
