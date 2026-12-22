@@ -165,6 +165,7 @@ private struct Preferences: View {
                 Text("Français").tag("fr")
                 Text("English").tag("en")
             }
+            CableCheckSection()
         }
     }
 }
