@@ -18,6 +18,19 @@ Windows desktop
 
 The optional account server is outside this path. Local video and input are not proxied through it.
 
+## Direct cable path (native iPad app)
+
+```
+iPad app (loopback 47810) <== Apple usbmux over the cable == Windows 127.0.0.1:27015 == vp-agent --> 127.0.0.1:47800
+```
+
+The agent keeps one idle tunnel per plugged device and introduces itself with one line of public
+JSON (id, name, host, fingerprint, local authority). The app splices its own WebSocket client into
+that tunnel, so TLS 1.3 and the pairing protocol are unchanged and end to end. There is no IP link,
+hence no WebRTC: `cable.offer` starts H.264 capture and each access unit, cursor update, input
+packet and acknowledgement is an AES-GCM binary message of the same channel. The encoder pauses
+when three frames are unacknowledged, so latency cannot build up.
+
 ## USB cable path
 
 ```text

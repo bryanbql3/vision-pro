@@ -23,6 +23,7 @@
 - Bounded request bodies and account rate limiting
 - Relay: challenge-signed agent registration, optional access token, one-time accept tickets, per-source rate limits
 - Relay: TURN credentials delivered only inside the encrypted channel and restricted to the PC's leased virtual address; code-less pairing refused over the Internet
+- Direct cable: the agent only dials Apple's local USB service and its own loopback port; the app listens on loopback only. The introduction line carries public values and grants nothing: pinning, pairing code, Windows approval and permissions apply as on the network. Video and input are AES-256-GCM messages inside TLS, sharing the replay-protected sequence of the signaling frames. Turning off the USB option stops the tunnels
 - USB Direct: cable endpoints are announced only inside the encrypted channel or on the local `/api/info`; the iPad accepts only `wss://` to private IPv4 addresses and probes the pinned PC identity before use; the same authentication, pairing and DTLS-SRTP apply over the cable
 - USB Direct: the Windows network/firewall change for a cable interface requires explicit UAC consent and is scoped to the Vision-Pro program on that interface
 

@@ -7,7 +7,7 @@
 use crate::agent::Core;
 use crate::config::NetworkMode;
 use crate::security::{Severity, Verdict};
-use crate::signaling::{self, Route, SignalTransport};
+use crate::signaling::{self, Route, SignalTransport, Wire};
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
@@ -337,6 +337,11 @@ async fn ws_handler(
             return StatusCode::FORBIDDEN.into_response();
         }
     }
+    let route = if core.cable_peers.contains(peer) {
+        Route::Cable
+    } else {
+        Route::Direct
+    };
     ws.max_message_size(MAX_WS_MESSAGE)
         .max_frame_size(MAX_WS_MESSAGE)
         .on_upgrade(move |socket| {
@@ -344,7 +349,7 @@ async fn ws_handler(
                 core,
                 AxumTransport(socket),
                 peer.ip(),
-                Route::Direct,
+                route,
                 Some(local.ip()),
             )
         })
@@ -358,13 +363,16 @@ impl SignalTransport for AxumTransport {
         Ok(())
     }
 
-    async fn recv_text(&mut self) -> Option<anyhow::Result<String>> {
+    async fn send_binary(&mut self, data: Vec<u8>) -> anyhow::Result<()> {
+        self.0.send(Message::Binary(data.into())).await?;
+        Ok(())
+    }
+
+    async fn recv(&mut self) -> Option<anyhow::Result<Wire>> {
         loop {
             match self.0.recv().await? {
-                Ok(Message::Text(text)) => return Some(Ok(text.to_string())),
-                Ok(Message::Binary(_)) => {
-                    return Some(Err(anyhow::anyhow!("binary signaling not allowed")))
-                }
+                Ok(Message::Text(text)) => return Some(Ok(Wire::Text(text.to_string()))),
+                Ok(Message::Binary(data)) => return Some(Ok(Wire::Binary(data.to_vec()))),
                 Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => continue,
                 Ok(Message::Close(_)) => return None,
                 Err(error) => return Some(Err(error.into())),

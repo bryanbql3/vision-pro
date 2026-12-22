@@ -1,7 +1,7 @@
 {
   "name": "vision-pro",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Vision-Pro — turn an iPad into an advanced remote interface for a Windows PC.",
   "workspaces": [
     "packages/*",

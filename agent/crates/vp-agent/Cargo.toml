@@ -50,6 +50,7 @@ rand = "0.8"
 zeroize = "1"
 subtle = "2"
 base64 = "0.22"
+plist = "1"
 str0m = { version = "0.23.1", default-features = false, features = ["rust-crypto"] }
 mdns-sd = "0.13"
 if-addrs = "0.13"

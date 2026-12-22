@@ -14,133 +14,274 @@ private enum Page: Int, CaseIterable {
         case .settings: return localized("Réglages", "Settings")
         }
     }
-    var symbol: String { ["display", "qrcode.viewfinder", "gearshape"][rawValue] }
+    var symbol: String { ["display", "plus.circle", "gearshape"][rawValue] }
 }
 
 private extension View {
-    @ViewBuilder func floatingBar() -> some View {
+    @ViewBuilder func glass<S: Shape>(_ shape: S) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26, *) {
-            self.glassEffect(.regular, in: Capsule())
+            self.glassEffect(.regular, in: shape)
         } else {
-            self.background(.ultraThinMaterial, in: Capsule())
+            self.background(.ultraThinMaterial, in: shape)
         }
         #else
-        self.background(.ultraThinMaterial, in: Capsule())
+        self.background(.ultraThinMaterial, in: shape)
         #endif
+    }
+
+    func card() -> some View {
+        padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color.white.opacity(0.08)))
     }
 }
 
 struct Workspace: View {
     @EnvironmentObject private var model: ClientModel
-    @Environment(\.horizontalSizeClass) private var width
     @AppStorage("language") private var language = "fr"
     @State private var page = Page.home
 
     var body: some View {
-        Group {
-            if width == .regular && UIDevice.current.userInterfaceIdiom == .pad {
-                NavigationSplitView {
-                    List {
-                        ForEach(Page.allCases, id: \.self) { item in
-                            Button { page = item } label: { Label(item.title, systemImage: item.symbol) }
-                                .listRowBackground(page == item ? Color.cyan.opacity(0.15) : Color.clear)
+        NavigationStack {
+            Group {
+                switch page {
+                case .home: HomeView { page = .pair }
+                case .pair: PairView()
+                case .settings: Preferences()
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(LinearGradient(colors: [Color(white: 0.09), .black], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea())
+            .navigationTitle(page == .home ? "Vision-Pro" : page.title)
+            .toolbar {
+                if page != .home {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { page = .home } label: {
+                            Label(localized("Retour", "Back"), systemImage: "chevron.left")
                         }
                     }
-                    .scrollContentBackground(.hidden)
-                    .navigationTitle("Vision-Pro")
-                } detail: { content }
-            } else {
-                NavigationStack { content }
+                }
             }
+            .safeAreaInset(edge: .bottom) { tabs }
         }
         .environment(\.locale, Locale(identifier: language))
         .animation(.smooth, value: page)
         .tint(.cyan)
         .onChange(of: model.pending) { _, value in if value != nil { page = .pair } }
-        .fullScreenCover(isPresented: Binding(get: { model.track != nil }, set: { _ in })) {
-            if let track = model.track, let stream = model.stream {
-                SessionView(track: track, stream: stream)
-            }
+        .onChange(of: model.inSession) { _, value in if value { page = .home } }
+        .fullScreenCover(isPresented: Binding(get: { model.inSession }, set: { _ in })) {
+            SessionScreen().environmentObject(model)
         }
     }
 
-    private var content: some View {
-        Group {
-            switch page {
-            case .home: home
-            case .pair: PairView()
-            case .settings: Preferences()
+    private var tabs: some View {
+        HStack(spacing: 4) {
+            ForEach(Page.allCases, id: \.self) { item in
+                Button { page = item } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: item.symbol).font(.title3)
+                        Text(item.title).font(.caption.weight(.medium))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .foregroundStyle(page == item ? Color.cyan : Color.secondary)
+                    .background(page == item ? Color.cyan.opacity(0.14) : .clear, in: Capsule())
+                }
+                .accessibilityAddTraits(page == item ? .isSelected : [])
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Color.black.ignoresSafeArea())
-        .navigationTitle(page.title)
-        .toolbar {
-            if page != .home {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { page = .home } label: {
-                        Label(localized("Retour", "Back"), systemImage: "chevron.left")
+        .padding(6).glass(Capsule()).frame(maxWidth: 420).padding(.horizontal).padding(.bottom, 8)
+    }
+}
+
+private struct HomeView: View {
+    @EnvironmentObject private var model: ClientModel
+    @EnvironmentObject private var cable: CableBridge
+    let addComputer: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if let error = model.error { errorCard(error) }
+                if model.busy { busyCard }
+                cableCard
+                if !model.computers.isEmpty {
+                    Text(localized("Mes PC", "My PCs")).font(.title2.bold())
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 16)], spacing: 16) {
+                        ForEach(model.computers) { computer($0) }
                     }
                 }
+                Button(action: addComputer) {
+                    Label(localized("Ajouter un PC", "Add a PC"), systemImage: "plus.circle.fill")
+                        .font(.headline).padding(.vertical, 6)
+                }
+            }
+            .frame(maxWidth: 820)
+            .frame(maxWidth: .infinity)
+            .padding(24)
+        }
+    }
+
+    private var cableCard: some View {
+        let peer = cable.peer
+        let paired = peer.map { pc in model.computers.contains { $0.id == pc.id } } ?? false
+        return HStack(spacing: 18) {
+            Image(systemName: "cable.connector")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(peer == nil ? Color.secondary : Color.green)
+                .frame(width: 54)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(peer.map { localized("Câble USB · \($0.name)", "USB cable · \($0.name)") }
+                     ?? localized("Câble USB", "USB cable"))
+                    .font(.title3.bold())
+                Text(peer == nil
+                     ? localized("Branchez l’iPad au PC avec un câble USB‑C et ouvrez Vision-Pro sur Windows. Sans câble, le Wi‑Fi prend le relais.",
+                                 "Plug the iPad into the PC with a USB‑C cable and open Vision-Pro on Windows. Without a cable, Wi‑Fi takes over.")
+                     : paired
+                        ? localized("Liaison directe prête : latence minimale, sans réseau.", "Direct link ready: lowest latency, no network.")
+                        : localized("PC détecté par le câble. Jumelez-le une première fois.", "PC found on the cable. Pair it once."))
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            if let peer, !model.busy {
+                Button(paired ? localized("Se connecter", "Connect") : localized("Jumeler", "Pair")) {
+                    if paired { model.connect(peer) } else { addComputer() }
+                }
+                .buttonStyle(.borderedProminent)
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            HStack(spacing: 4) {
-                ForEach(Page.allCases, id: \.self) { item in
-                    Button { page = item } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: item.symbol).font(.title3)
-                            Text(item.title).font(.caption.weight(.medium))
+        .card()
+    }
+
+    private var busyCard: some View {
+        HStack(spacing: 14) {
+            ProgressView()
+            Text(model.active?.name ?? localized("Connexion…", "Connecting…"))
+            Spacer()
+            Button(localized("Annuler", "Cancel")) { model.disconnect() }
+        }
+        .card()
+    }
+
+    private func errorCard(_ text: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text(text)
+            Spacer()
+            Button { model.error = nil } label: { Image(systemName: "xmark") }
+                .accessibilityLabel(localized("Fermer", "Dismiss"))
+        }
+        .card()
+    }
+
+    private func computer(_ pc: PC) -> some View {
+        let onCable = cable.peer?.id == pc.id
+        return Button { model.connect(pc) } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "desktopcomputer").font(.title)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(pc.name).font(.headline).foregroundStyle(.primary)
+                    Label(onCable ? localized("Câble USB", "USB cable") : localized("Wi‑Fi local", "Local Wi‑Fi"),
+                          systemImage: onCable ? "cable.connector" : "wifi")
+                        .font(.subheadline).foregroundStyle(onCable ? Color.green : Color.secondary)
+                }
+                Spacer()
+                Image(systemName: "arrow.right.circle.fill").font(.title2)
+            }
+            .card()
+        }
+        .buttonStyle(.plain)
+        .disabled(model.busy)
+        .contextMenu {
+            Button(role: .destructive) { model.forget(pc) } label: {
+                Label(localized("Oublier ce PC", "Forget this PC"), systemImage: "trash")
+            }
+        }
+    }
+}
+
+struct PairView: View {
+    @EnvironmentObject private var model: ClientModel
+    @EnvironmentObject private var cable: CableBridge
+    @StateObject private var nearby = Nearby()
+    @State private var selectedPC: PC?
+    @State private var code = ""
+
+    var body: some View {
+        Form {
+            if let pc = selectedPC, !model.busy, model.active == nil, model.pending == nil {
+                Section {
+                    SecureField(localized("Code du PC", "PC code"), text: $code)
+                        .keyboardType(.numberPad)
+                        .onChange(of: code) { _, value in
+                            code = String(decoding: value.utf8.filter { (48...57).contains($0) }.prefix(6), as: UTF8.self)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 52)
-                        .foregroundStyle(page == item ? Color.cyan : Color.secondary)
-                        .background(page == item ? Color.cyan.opacity(0.12) : .clear, in: Capsule())
+                    Button(localized("Connecter", "Connect")) {
+                        let proof = PairProof(kind: .code, secret: code)
+                        code = ""
+                        model.connect(pc, proof: proof)
+                    }.disabled(code.count != 6)
+                    Button(localized("Choisir un autre PC", "Choose another PC"), role: .cancel) {
+                        selectedPC = nil
+                        code = ""
                     }
-                    .accessibilityAddTraits(page == item ? .isSelected : [])
+                } header: {
+                    Text(pc.name)
+                } footer: {
+                    Text(localized("Saisissez le code affiché dans « Connecter un appareil » sur Windows. Comparez ensuite le nombre affiché et autorisez la connexion sur le PC.",
+                                   "Enter the code shown in Connect Device on Windows. Then compare the displayed number and allow the connection on the PC."))
+                }
+            } else if let sas = model.pending, !sas.isEmpty {
+                Section {
+                    Text(sas).font(.largeTitle.monospacedDigit()).privacySensitive()
+                } header: {
+                    Text(localized("Comparez ce nombre avec le PC avant d’accepter sur le PC",
+                                   "Compare this number with the PC before approving on the PC"))
                 }
             }
-            .padding(6).floatingBar().frame(maxWidth: 390).padding(.horizontal).padding(.bottom, 8)
+            if model.busy {
+                ProgressView(model.pending == nil ? localized("Connexion au PC…", "Connecting to PC…") :
+                                                   localized("Autorisez la connexion sur le PC.", "Allow the connection on the PC."))
+                Button(localized("Annuler", "Cancel"), role: .cancel) { model.disconnect() }
+            } else if selectedPC == nil {
+                if let peer = cable.peer {
+                    Section(localized("Sur le câble USB", "On the USB cable")) {
+                        row(peer, symbol: "cable.connector")
+                    }
+                }
+                Section {
+                    if nearby.computers.isEmpty {
+                        ProgressView(localized("Recherche de PC…", "Searching for PCs…"))
+                    }
+                    ForEach(nearby.computers) { row($0, symbol: "wifi") }
+                } header: {
+                    Text(localized("PC sur le réseau local", "PCs on the local network"))
+                } footer: {
+                    Text(localized("Ouvrez « Connecter un appareil » sur Windows. Reliez le câble, ou placez le PC et l’iPad sur le même réseau.",
+                                   "Open Connect Device on Windows. Plug in the cable, or put the PC and iPad on the same network."))
+                }
+            }
+            if let error = model.error { Text(error).foregroundStyle(.red) }
+        }
+        .onAppear { nearby.start() }
+        .onDisappear {
+            nearby.stop()
+            code = ""
         }
     }
 
-    private var home: some View {
-        List {
-            if let error = model.error { Text(error).foregroundStyle(.red) }
-            if model.busy || model.active != nil {
-                HStack {
-                    ProgressView()
-                    Text(model.active?.name ?? localized("Connexion…", "Connecting…"))
-                    Spacer()
-                    Button(localized("Annuler", "Cancel")) { model.disconnect() }
-                }
-            }
-            if model.computers.isEmpty {
-                ContentUnavailableView(localized("Votre premier PC", "Your first PC"), systemImage: "desktopcomputer",
-                    description: Text(localized("Ouvrez le jumelage sur votre PC Windows.", "Open pairing on your Windows PC.")))
-                    .listRowBackground(Color.clear)
+    private func row(_ pc: PC, symbol: String) -> some View {
+        Button {
+            if model.computers.contains(where: { $0.id == pc.id }) {
+                model.connect(pc)
             } else {
-                Section(localized("PC jumelés", "Paired PCs")) {
-                    ForEach(model.computers) { pc in
-                        Button { model.connect(pc) } label: {
-                            HStack(spacing: 14) {
-                                Image(systemName: "display").font(.title)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(pc.name).font(.headline).foregroundStyle(.primary)
-                                    Text(model.active?.id == pc.id ? localized("Connecté", "Connected") :
-                                            localized("Déconnecté · Reconnecter", "Disconnected · Reconnect"))
-                                        .font(.subheadline).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "arrow.right.circle.fill").font(.title2)
-                            }.padding(.vertical, 8)
-                        }.disabled(model.busy || model.active != nil)
-                    }
-                }
+                selectedPC = pc
+                code = ""
             }
-            Button { page = .pair } label: {
-                Label(localized("Ajouter un PC", "Add a PC"), systemImage: "plus.circle.fill")
-            }
+        } label: {
+            Label(pc.name, systemImage: symbol)
         }
     }
 }
@@ -149,58 +290,175 @@ private struct Preferences: View {
     @AppStorage("language") private var language = "fr"
     @AppStorage("quality") private var quality = "low-latency"
     @AppStorage("profile") private var profile = "Blender"
+    @AppStorage("connection") private var connection = ConnectionPreference.auto.rawValue
+    @AppStorage("autoConnect") private var autoConnect = true
+    @AppStorage("palmRejection") private var palmRejection = true
+    @AppStorage("pencilDoubleTap") private var doubleTap = PencilAction.eraser.rawValue
+    @AppStorage("pencilSqueeze") private var squeeze = PencilAction.rightClick.rawValue
+    @AppStorage("toolbarRight") private var toolbarRight = false
+    @ObservedObject private var pencil = PencilMonitor.shared
 
     var body: some View {
         Form {
-            Picker(localized("Qualité", "Quality"), selection: $quality) {
-                Text(localized("Équilibrée", "Balanced")).tag("balanced")
-                Text(localized("Latence minimale", "Low latency")).tag("low-latency")
-                Text(localized("Qualité maximale", "Maximum quality")).tag("max-quality")
-                Text(localized("Économie d’énergie", "Battery saver")).tag("battery-saver")
+            Section {
+                Picker(localized("Liaison", "Link"), selection: $connection) {
+                    ForEach(ConnectionPreference.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+                Toggle(localized("Se connecter dès que le câble est branché", "Connect as soon as the cable is plugged in"),
+                       isOn: $autoConnect)
+            } header: {
+                Text(localized("Connexion", "Connection"))
+            } footer: {
+                Text(localized("En automatique, le câble USB passe en premier. S’il ne répond pas, l’app utilise le Wi‑Fi local.",
+                               "In automatic mode the USB cable comes first. If it does not answer, the app uses local Wi‑Fi."))
             }
-            Picker(localized("Application", "Application"), selection: $profile) {
-                ForEach(["Blender", "Maya", "Photoshop"], id: \.self) { Text($0) }
+            Section {
+                LabeledContent(localized("Stylet détecté", "Detected Pencil"), value: pencil.traits.model)
+                if !pencil.traits.capabilities.isEmpty {
+                    LabeledContent(localized("Fonctions vues", "Features seen"), value: pencil.traits.capabilities)
+                }
+                Picker(localized("Double toucher", "Double tap"), selection: $doubleTap) {
+                    ForEach(PencilAction.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+                Picker(localized("Serrage (Pencil Pro)", "Squeeze (Pencil Pro)"), selection: $squeeze) {
+                    ForEach(PencilAction.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+                Toggle(localized("Ignorer la paume pendant le dessin", "Ignore the palm while drawing"), isOn: $palmRejection)
+                Button(localized("Refaire la détection", "Detect again")) { pencil.reset() }
+            } header: {
+                Text("Apple Pencil")
+            } footer: {
+                Text(localized("iPadOS ne communique pas le modèle du stylet : il est déduit des fonctions utilisées pendant une session.",
+                               "iPadOS does not report the Pencil model: it is deduced from the features used during a session."))
             }
-            Picker(localized("Langue", "Language"), selection: $language) {
-                Text("Français").tag("fr")
-                Text("English").tag("en")
+            Section(localized("Session", "Session")) {
+                Picker(localized("Qualité", "Quality"), selection: $quality) {
+                    Text(localized("Latence minimale", "Low latency")).tag("low-latency")
+                    Text(localized("Équilibrée", "Balanced")).tag("balanced")
+                    Text(localized("Qualité maximale", "Maximum quality")).tag("max-quality")
+                    Text(localized("Économie d’énergie", "Battery saver")).tag("battery-saver")
+                }
+                Picker(localized("Application", "Application"), selection: $profile) {
+                    ForEach(["Blender", "Maya", "Photoshop"], id: \.self) { Text($0) }
+                }
+                Toggle(localized("Barre d’outils à droite (gaucher)", "Toolbar on the right (left-handed)"), isOn: $toolbarRight)
+                Picker(localized("Langue", "Language"), selection: $language) {
+                    Text("Français").tag("fr")
+                    Text("English").tag("en")
+                }
             }
-            CableCheckSection()
         }
+    }
+}
+
+/// Full-screen session. It stays up while the app moves between cable and Wi-Fi.
+private struct SessionScreen: View {
+    @EnvironmentObject private var model: ClientModel
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let session = model.media {
+                SessionView(session: session).id(session.id)
+            } else {
+                VStack(spacing: 16) {
+                    ProgressView()
+                    Text(localized("Reconnexion…", "Reconnecting…"))
+                    Button(localized("Quitter", "Exit")) { model.disconnect() }
+                }
+            }
+        }
+        .persistentSystemOverlays(.hidden)
+        .statusBarHidden()
     }
 }
 
 private struct SessionView: View {
     @EnvironmentObject private var model: ClientModel
     @AppStorage("profile") private var profile = "Blender"
-    let track: RTCVideoTrack
-    let stream: Stream
+    @AppStorage("toolbarRight") private var toolbarRight = false
+    let session: LiveSession
+    @StateObject private var controller: InputController
     @State private var shown = true
 
-    var body: some View {
-        VideoSurface(track: track)
-            .overlay { InputSurface(stream: stream, size: model.display) }
-            .background(.black).ignoresSafeArea()
-            .overlay(alignment: .topLeading) {
-                HStack(spacing: 18) {
-                    Button { withAnimation(.smooth) { shown.toggle() } } label: {
-                        Image(systemName: shown ? "chevron.left" : "ellipsis")
-                    }
-                    if shown {
-                        Button { model.disconnect() } label: {
-                            Label(localized("Quitter", "Exit"), systemImage: "xmark")
-                        }
-                        Button(profile) { NotificationCenter.default.post(name: .profileShortcut, object: stream) }
-                        .accessibilityHint(localized("Cadrer la sélection ou ajuster l’image", "Frame selection or fit image"))
-                    }
-                }
-                .foregroundStyle(.white).padding().floatingBar().padding()
-            }
-            .persistentSystemOverlays(.hidden)
-            .statusBarHidden()
+    init(session: LiveSession) {
+        self.session = session
+        _controller = StateObject(wrappedValue: InputController(media: session.link))
     }
-}
 
-extension Notification.Name {
-    static let profileShortcut = Notification.Name("vision.profileShortcut")
+    var body: some View {
+        picture
+            .overlay {
+                InputSurface(controller: controller, media: session.link, size: model.display, keyboard: controller.keyboard)
+            }
+            .background(.black)
+            .ignoresSafeArea()
+            .overlay(alignment: .top) { status }
+            .overlay(alignment: toolbarRight ? .trailing : .leading) { toolbar }
+    }
+
+    @ViewBuilder private var picture: some View {
+        if let track = session.track {
+            VideoSurface(track: track)
+        } else if let cable = session.cable {
+            CableVideoView(stream: cable)
+        }
+    }
+
+    private var status: some View {
+        HStack(spacing: 8) {
+            Image(systemName: session.cable == nil ? "wifi" : "cable.connector")
+                .foregroundStyle(session.cable == nil ? Color.cyan : Color.green)
+            Text(session.cable == nil ? "Wi‑Fi" : localized("Câble USB", "USB cable"))
+            if let latency = model.latency { Text("\(latency) ms").monospacedDigit().foregroundStyle(.secondary) }
+        }
+        .font(.footnote.weight(.semibold))
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .glass(Capsule())
+        .padding(.top, 8)
+        .opacity(shown ? 1 : 0)
+        .allowsHitTesting(false)
+    }
+
+    private var toolbar: some View {
+        VStack(spacing: 6) {
+            key(shown ? "sidebar.left" : "ellipsis", localized("Outils", "Tools")) {
+                withAnimation(.smooth) { shown.toggle() }
+            }
+            if shown {
+                key("arrow.uturn.backward", localized("Annuler", "Undo")) { controller.combo([17, 90]) }
+                key("arrow.uturn.forward", localized("Rétablir", "Redo")) { controller.combo([17, 89]) }
+                latch("shift", "Shift", 16)
+                latch("control", "Ctrl", 17)
+                latch("alt", "Alt", 18)
+                key("escape", localized("Échap", "Escape")) { controller.tap(27) }
+                key("eraser", localized("Gomme", "Eraser"), active: controller.eraser) {
+                    controller.perform(.eraser, at: nil)
+                }
+                key("keyboard", localized("Clavier", "Keyboard"), active: controller.keyboard) {
+                    controller.keyboard.toggle()
+                }
+                key("viewfinder", profile) { controller.frameSelection() }
+                key("xmark", localized("Quitter", "Exit")) { model.disconnect() }
+            }
+        }
+        .padding(6)
+        .glass(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .padding(10)
+    }
+
+    private func latch(_ symbol: String, _ name: String, _ code: UInt16) -> some View {
+        key(symbol, name, active: controller.held.contains(code)) { controller.toggle(code) }
+    }
+
+    private func key(_ symbol: String, _ name: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .frame(width: 46, height: 46)
+                .foregroundStyle(active ? Color.black : Color.white)
+                .background(active ? Color.cyan : Color.clear, in: Circle())
+        }
+        .accessibilityLabel(name)
+    }
 }

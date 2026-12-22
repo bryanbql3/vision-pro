@@ -9,6 +9,16 @@ struct PairProof {
     let secret: String
 }
 
+/// How a session reaches the PC.
+enum Route: Equatable {
+    /// The local network (Wi-Fi), with WebRTC video.
+    case network
+    /// The USB cable, through the bridge listening on this loopback port.
+    case cable(port: UInt16)
+
+    var isCable: Bool { self != .network }
+}
+
 struct SignalState {
     enum Phase { case hello, reveal, secure, pending, approved, ready, rotating, closed }
     private(set) var phase: Phase = .hello
@@ -20,7 +30,8 @@ struct SignalState {
         case (.secure, "pair.pending"): phase = .pending
         case (.pending, "pair.result"): phase = .approved
         case (.approved, "session.ready"), (.secure, "session.ready"): phase = .ready
-        case (.ready, "rtc.answer"): break
+        case (.ready, "rtc.answer"), (.ready, "cable.answer"), (.ready, "cable.control"),
+             (.ready, "session.permission"), (.ready, "link.usb"): break
         case (.ready, "device.rotate"): phase = .rotating
         case (.rotating, "device.rotated"): phase = .closed
         case (.closed, _): throw SignalError("protocol")
@@ -33,10 +44,12 @@ struct SignalState {
 @MainActor
 final class Signaling {
     enum Event {
-        case pending(String, Int), paired, ready(Bool), answer(String, CGSize), ended(String)
+        case pending(String, Int), paired, ready(Bool), answer(String, CGSize), cableAnswer(CGSize)
+        case video(Data), control(Message), permission(Bool), ended(String)
     }
 
     private let pc: PC
+    let route: Route
     private let session: URLSession
     private let socket: URLSessionWebSocketTask
     private var state = SignalState()
@@ -45,18 +58,29 @@ final class Signaling {
     private var sessionID = ""
     private var rotation: P256.Signing.PrivateKey?
     private var stopped = false
-    private var sending = false
+    /// Sends run strictly one after another: the frame sequence numbers must stay in order.
+    private var outbox: Task<Void, Never>?
 
-    init(pc: PC) throws {
-        let endpoint = try pc.endpoint()
+    init(pc: PC, route: Route) throws {
+        var endpoint = try pc.endpoint()
         self.pc = pc
+        self.route = route
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForRequest = route.isCable ? 8 : 20
         config.tlsMinimumSupportedProtocolVersion = .TLSv13
-        let client = URLSession(configuration: config, delegate: PinnedTLS(host: pc.host, authority: pc.authority), delegateQueue: nil)
+        let trust: PinnedTLS
+        if case .cable(let port) = route {
+            guard let local = URL(string: "wss://127.0.0.1:\(port)/ws") else { throw SignalError("cable") }
+            endpoint = local
+            config.connectionProxyDictionary = [:]
+            trust = PinnedTLS(host: pc.host, authority: pc.authority, address: "127.0.0.1", port: Int(port))
+        } else {
+            trust = PinnedTLS(host: pc.host, authority: pc.authority)
+        }
+        let client = URLSession(configuration: config, delegate: trust, delegateQueue: nil)
         session = client
         socket = client.webSocketTask(with: endpoint)
-        socket.maximumMessageSize = 65536
+        socket.maximumMessageSize = route.isCable ? 16 * 1024 * 1024 : 65536
     }
 
     func cancel() {
@@ -68,7 +92,10 @@ final class Signaling {
     }
 
     func close() async {
-        if state.phase == .ready { try? await send(["t": "session.close"]) }
+        if state.phase == .ready {
+            enqueue(["t": "session.close"])
+            await outbox?.value
+        }
         cancel()
     }
 
@@ -88,9 +115,17 @@ final class Signaling {
         return message
     }
 
-    private func receive() async throws -> Message {
+    private func receive(binary: ((Data) -> Void)? = nil) async throws -> Message {
         while !stopped {
-            guard case .string(let text) = try await socket.receive() else { throw WireError.malformed }
+            let text: String
+            switch try await socket.receive() {
+            case .string(let value): text = value
+            case .data(let data):
+                guard route.isCable, state.phase == .ready, let rx, let binary else { throw WireError.malformed }
+                binary(try rx.openBinary(data))
+                continue
+            @unknown default: throw WireError.malformed
+            }
             let bytes = Data(text.utf8)
             var message = try parse(bytes)
             if let rx {
@@ -111,28 +146,58 @@ final class Signaling {
         throw CancellationError()
     }
 
-    private func send(_ message: Message) async throws {
-        guard let tx, !sending else { throw SignalError("protocol") }
-        sending = true
-        defer { sending = false }
-        var frames = [try tx.seal(JSONSerialization.data(withJSONObject: message))]
-        if tx.sequence >= 50_000 || epochStart.duration(to: .now) >= .seconds(600) {
-            guard tx.epoch < UInt32.max else { throw WireError.sequence }
-            let next = tx.epoch + 1
-            let rekey: Message = ["t": "rekey", "epoch": next]
-            frames.append(try tx.seal(JSONSerialization.data(withJSONObject: rekey)))
-            try tx.advance(to: next)
-            epochStart = .now
+    private func chain(_ work: @escaping @MainActor (Signaling) async throws -> Void) {
+        let previous = outbox
+        outbox = Task { [weak self] in
+            await previous?.value
+            guard let self, !self.stopped else { return }
+            do { try await work(self) }
+            catch { self.socket.cancel(with: .goingAway, reason: nil) }
         }
-        for frame in frames { try await write(JSONEncoder().encode(frame)) }
     }
 
-    func offer(_ message: Message) async throws {
-        guard state.phase == .ready, message["t"] as? String == "rtc.offer" else { throw WireError.sequence }
-        try await send(message)
+    /// Queues one encrypted JSON message.
+    func enqueue(_ message: Message) {
+        chain { signaling in try await signaling.transmit(message) }
     }
 
-    func rotate() async throws {
+    /// Queues one encrypted binary message (cable input and frame acknowledgements).
+    func sendBinary(_ data: Data) {
+        chain { signaling in
+            guard let tx = signaling.tx else { return }
+            let frame = try tx.sealBinary(data)
+            let rekey = try signaling.rekeyIfNeeded()
+            try await signaling.socket.send(.data(frame))
+            if let rekey { try await signaling.write(rekey) }
+        }
+    }
+
+    private func rekeyIfNeeded() throws -> Data? {
+        guard let tx, tx.sequence >= 50_000 || epochStart.duration(to: .now) >= .seconds(600) else { return nil }
+        guard tx.epoch < UInt32.max else { throw WireError.sequence }
+        let next = tx.epoch + 1
+        let announcement: Message = ["t": "rekey", "epoch": next]
+        let frame = try tx.seal(JSONSerialization.data(withJSONObject: announcement))
+        try tx.advance(to: next)
+        epochStart = .now
+        return try JSONEncoder().encode(frame)
+    }
+
+    private func transmit(_ message: Message) async throws {
+        guard let tx else { throw SignalError("protocol") }
+        let frame = try JSONEncoder().encode(tx.seal(JSONSerialization.data(withJSONObject: message)))
+        let rekey = try rekeyIfNeeded()
+        try await write(frame)
+        if let rekey { try await write(rekey) }
+    }
+
+    func offer(_ message: Message) throws {
+        guard state.phase == .ready, ["rtc.offer", "cable.offer"].contains(message["t"] as? String ?? "")
+        else { throw WireError.sequence }
+        enqueue(message)
+    }
+
+    func rotate() throws {
         try state.receive("device.rotate")
         let key = P256.Signing.PrivateKey()
         let raw = key.publicKey.x963Representation
@@ -143,10 +208,10 @@ final class Signaling {
         }
         rotation = key
         let sig = try key.signature(for: message).rawRepresentation
-        try await send(["t": "device.rotate", "newPub": raw.base64URL, "sig": sig.base64URL])
+        enqueue(["t": "device.rotate", "newPub": raw.base64URL, "sig": sig.base64URL])
     }
 
-    func run(proof: PairProof?, event: (Event) -> Void) async throws {
+    func run(proof: PairProof?, event: @escaping (Event) -> Void) async throws {
         defer { cancel() }
         let known = try Vault.computers().first { $0.id == pc.id }
         guard known == nil ? proof != nil : known?.authority == pc.authority else { throw SignalError("pin") }
@@ -187,10 +252,10 @@ final class Signaling {
         rx = FrameCipher(keys: keys, direction: .s2c)
         if let proof {
             let mac = SessionKeys.pairMAC(secret: proof.secret, transcript: hash)
-            try await send(["t": "pair.request", "proof": ["kind": proof.kind.rawValue, "mac": mac.base64URL]])
+            enqueue(["t": "pair.request", "proof": ["kind": proof.kind.rawValue, "mac": mac.base64URL]])
         }
         while !stopped {
-            let message = try await receive()
+            let message = try await receive { event(.video($0)) }
             switch message["t"] as? String {
             case "pair.pending":
                 guard let ms = message["expiresInMs"] as? Int, ms > 0 else { throw WireError.malformed }
@@ -208,10 +273,16 @@ final class Signaling {
                 event(.ready(permission == "control"))
             case "rtc.answer":
                 guard let sdp = message["sdp"] as? String else { throw WireError.malformed }
-                guard let video = message["video"] as? Message,
-                      let width = video["width"] as? Int, let height = video["height"] as? Int,
-                      width > 0, height > 0 else { throw WireError.malformed }
-                event(.answer(sdp, CGSize(width: width, height: height)))
+                event(.answer(sdp, try Self.videoSize(message)))
+            case "cable.answer":
+                event(.cableAnswer(try Self.videoSize(message)))
+            case "cable.control":
+                guard let inner = message["m"] as? Message else { throw WireError.malformed }
+                event(.control(inner))
+            case "session.permission":
+                event(.permission(message["control"] as? Bool == true))
+            case "link.usb":
+                break
             case "device.rotated":
                 guard let rotation, message["deviceId"] as? String == Identity.id(rotation.publicKey.x963Representation)
                 else { throw WireError.authentication }
@@ -224,6 +295,13 @@ final class Signaling {
             default: throw WireError.malformed
             }
         }
+    }
+
+    static func videoSize(_ message: Message) throws -> CGSize {
+        guard let video = message["video"] as? Message,
+              let width = video["width"] as? Int, let height = video["height"] as? Int,
+              width > 0, height > 0 else { throw WireError.malformed }
+        return CGSize(width: width, height: height)
     }
 }
 

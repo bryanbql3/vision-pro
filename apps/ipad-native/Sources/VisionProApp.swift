@@ -1,0 +1,363 @@
+import Combine
+import SwiftUI
+import WebRTC
+
+@main
+struct VisionProApp: App {
+    @StateObject private var model = ClientModel()
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some Scene {
+        WindowGroup {
+            Workspace()
+                .environmentObject(model)
+                .environmentObject(model.cable)
+                .preferredColorScheme(.dark)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: model.foreground()
+            case .background: model.background()
+            default: break
+            }
+        }
+    }
+}
+
+/// Which way the user allows the app to reach the PC.
+enum ConnectionPreference: String, CaseIterable, Identifiable {
+    case auto, cable, wifi
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .auto: return localized("Automatique", "Automatic")
+        case .cable: return localized("Câble seulement", "Cable only")
+        case .wifi: return localized("Wi‑Fi seulement", "Wi‑Fi only")
+        }
+    }
+
+    static var current: ConnectionPreference {
+        ConnectionPreference(rawValue: UserDefaults.standard.string(forKey: "connection") ?? "") ?? .auto
+    }
+
+    /// Routes to try, best first: the cable when this PC is on the other end of it, then Wi-Fi.
+    func routes(cable port: UInt16?) -> [Route] {
+        var list: [Route] = []
+        if self != .wifi, let port { list.append(.cable(port: port)) }
+        if self != .cable { list.append(.network) }
+        return list
+    }
+}
+
+/// The picture currently on screen and the way input goes back.
+struct LiveSession: Identifiable {
+    let id = UUID()
+    let link: any MediaLink
+    /// Set for a Wi-Fi (WebRTC) session.
+    let track: RTCVideoTrack?
+    /// Set for a cable session.
+    let cable: CableStream?
+}
+
+private enum Outcome {
+    /// The PC ended the session.
+    case finished(String)
+    /// The link broke after the session was running.
+    case dropped
+    /// This route never reached the PC.
+    case unreachable(Error)
+    /// The PC or the protocol refused: trying another route would not help.
+    case rejected(Error)
+}
+
+@MainActor
+final class ClientModel: ObservableObject {
+    @Published var computers = (try? Vault.computers()) ?? []
+    @Published var pending: String?
+    @Published var active: PC?
+    @Published var busy = false
+    @Published var error: String?
+    @Published private(set) var media: LiveSession?
+    /// True from the first picture until the user leaves or the connection is given up.
+    @Published private(set) var inSession = false
+    @Published private(set) var latency: Int?
+    @Published private(set) var display = CGSize(width: 16, height: 9)
+    let cable = CableBridge()
+
+    private var signal: Signaling?
+    private var attempt: Task<Void, Never>?
+    private var mediaTask: Task<Void, Never>?
+    private var pinger: Task<Void, Never>?
+    private var stream: Stream?
+    private var cableStream: CableStream?
+    private var resume: PC?
+    private var peers: AnyCancellable?
+
+    init() {
+        peers = cable.$peer.removeDuplicates().sink { [weak self] peer in
+            // Published fires before the property changes: act on the next turn.
+            Task { @MainActor in self?.cableChanged(peer) }
+        }
+        cable.start()
+    }
+
+    func foreground() {
+        cable.start()
+        if let pc = resume, attempt == nil { connect(pc) }
+        resume = nil
+    }
+
+    func background() {
+        // iPadOS suspends the app: close cleanly and come back afterwards.
+        if inSession { resume = active }
+        disconnect()
+        cable.stop()
+    }
+
+    private func cableChanged(_ peer: PC?) {
+        guard let peer, ConnectionPreference.current != .wifi, computers.contains(where: { $0.id == peer.id })
+        else { return }
+        if active?.id == peer.id, media != nil, media?.cable == nil {
+            // Move the running Wi-Fi session onto the cable.
+            connect(peer, keepingScreen: true)
+        } else if attempt == nil, UserDefaults.standard.object(forKey: "autoConnect") as? Bool ?? true {
+            connect(peer)
+        }
+    }
+
+    func connect(_ pc: PC, proof: PairProof? = nil, keepingScreen: Bool = false) {
+        disconnect(keepingScreen: keepingScreen)
+        busy = true
+        error = nil
+        attempt = Task { [weak self] in
+            await self?.run(pc, proof: proof)
+        }
+    }
+
+    private func run(_ pc: PC, proof: PairProof?) async {
+        var retries = 0
+        var failure: Error?
+        while !Task.isCancelled {
+            busy = true
+            let port = cable.peer?.id == pc.id ? cable.proxyPort : nil
+            let routes = ConnectionPreference.current.routes(cable: port)
+            var outcome = Outcome.unreachable(SignalError("cable"))
+            for route in routes {
+                // A PC this iPad already knows is opened with its key, never paired again.
+                let known = computers.contains { $0.id == pc.id }
+                let started = Date()
+                outcome = await session(pc, route: route, proof: known ? nil : proof)
+                if Date().timeIntervalSince(started) > 10 { retries = 0 }
+                if Task.isCancelled { return }
+                if case .unreachable = outcome { continue }
+                break
+            }
+            switch outcome {
+            case .finished(let reason) where ["link", "stopped", "error"].contains(reason):
+                failure = SignalError("network")
+            case .finished(let reason):
+                if ["expired", "revoked"].contains(reason) { failure = SignalError(reason) }
+                finish(failure)
+                return
+            case .dropped:
+                failure = SignalError("network")
+            case .unreachable(let error):
+                // While a running session reconnects, the network may need a moment.
+                if inSession, retries < 3 {
+                    failure = error
+                } else {
+                    finish(error)
+                    return
+                }
+            case .rejected(let error):
+                finish(error)
+                return
+            }
+            retries += 1
+            if retries > 3 || !inSession { break }
+            try? await Task.sleep(for: .milliseconds(400 * retries))
+        }
+        if !Task.isCancelled { finish(failure) }
+    }
+
+    private func finish(_ failure: Error?) {
+        if let failure { report(failure) }
+        attempt = nil
+        signal = nil
+        active = nil
+        pending = nil
+        busy = false
+        inSession = false
+    }
+
+    private func session(_ pc: PC, route: Route, proof: PairProof?) async -> Outcome {
+        var ready = false
+        var ended: String?
+        do {
+            let connection = try Signaling(pc: pc, route: route)
+            signal = connection
+            // A newer attempt may already own the screen by the time this one unwinds.
+            defer { if signal === connection { endMedia() } }
+            try await connection.run(proof: proof) { [weak self] event in
+                guard let self, self.signal === connection else { return }
+                if case .ready = event { ready = true }
+                if case .ended(let reason) = event { ended = reason }
+                self.handle(event, connection, pc)
+            }
+            return .finished(ended ?? "stopped")
+        } catch let refusal as SignalError {
+            return .rejected(refusal)
+        } catch let refusal as WireError {
+            return .rejected(refusal)
+        } catch {
+            return ready ? .dropped : .unreachable(error)
+        }
+    }
+
+    private func handle(_ event: Signaling.Event, _ connection: Signaling, _ pc: PC) {
+        switch event {
+        case .pending(let sas, _): pending = sas
+        case .paired: pending = nil
+        case .ready(let allowed):
+            active = pc
+            busy = false
+            computers = (try? Vault.computers()) ?? [pc]
+            begin(connection, allowed: allowed)
+        case .answer(let sdp, let size):
+            display = size
+            accept(sdp)
+        case .cableAnswer(let size):
+            display = size
+            if let cableStream {
+                show(LiveSession(link: cableStream, track: nil, cable: cableStream))
+            }
+        case .video(let data): cableStream?.receive(data)
+        case .control(let message): cableStream?.control(message)
+        case .permission(let allowed):
+            stream?.setAllowed(allowed)
+            cableStream?.setAllowed(allowed)
+        case .ended: break
+        }
+    }
+
+    private func begin(_ connection: Signaling, allowed: Bool) {
+        do {
+            if connection.route.isCable {
+                let media = CableStream(allowed: allowed, signal: connection)
+                media.onControl = { [weak self] message in self?.received(message, connection) }
+                cableStream = media
+                try media.start()
+            } else {
+                let media = try Stream(allowed: allowed)
+                stream = media
+                media.onFailure = { [weak self] in self?.mediaFailure() }
+                media.onControl = { [weak self] message in
+                    MainActor.assumeIsolated { self?.received(message, connection) }
+                }
+                mediaTask = Task { [weak self] in
+                    do { try await media.start(connection) }
+                    catch { if !Task.isCancelled { self?.mediaFailure() } }
+                }
+            }
+        } catch { mediaFailure() }
+    }
+
+    private func accept(_ sdp: String) {
+        mediaTask = Task { [weak self] in
+            do {
+                guard let self, let stream = self.stream else { return }
+                let video = try await stream.answer(sdp)
+                if !Task.isCancelled { self.show(LiveSession(link: stream, track: video, cable: nil)) }
+            } catch { if !Task.isCancelled { self?.mediaFailure() } }
+        }
+    }
+
+    private func show(_ session: LiveSession) {
+        // A renegotiation keeps the same screen: only a new transport replaces it.
+        if media?.link !== session.link { media = session }
+        inSession = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        pinger?.cancel()
+        let link = session.link
+        pinger = Task {
+            var id = 0
+            while !Task.isCancelled {
+                id += 1
+                link.command(["t": "ping", "id": id, "t0": Date().timeIntervalSince1970 * 1000])
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func received(_ message: Message, _ connection: Signaling) {
+        guard signal === connection else { return }
+        switch message["t"] as? String {
+        case "pong":
+            if let sent = message["t0"] as? Double {
+                latency = max(0, Int((Date().timeIntervalSince1970 * 1000 - sent).rounded()))
+            }
+        case "video.applied":
+            if let size = try? Signaling.videoSize(message) { display = size }
+        case "video.renegotiate":
+            if let cableStream {
+                try? cableStream.start()
+            } else if let stream {
+                let allowed = stream.allowed
+                mediaTask?.cancel()
+                stream.close()
+                self.stream = nil
+                media = nil
+                begin(connection, allowed: allowed)
+            }
+        default: break
+        }
+    }
+
+    func report(_ failure: Error) {
+        error = (failure as? SignalError)?.localizedDescription ?? (failure as? WireError)?.localizedDescription
+            ?? SignalError("network").localizedDescription
+    }
+
+    private func mediaFailure() {
+        report(SignalError("media"))
+        disconnect()
+    }
+
+    private func endMedia() {
+        mediaTask?.cancel()
+        mediaTask = nil
+        pinger?.cancel()
+        pinger = nil
+        stream?.close()
+        stream = nil
+        cableStream?.close()
+        cableStream = nil
+        media = nil
+        latency = nil
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    func disconnect(keepingScreen: Bool = false) {
+        let previous = attempt
+        previous?.cancel()
+        attempt = nil
+        endMedia()
+        if let signal {
+            Task { await signal.close() }
+        }
+        signal = nil
+        active = nil
+        pending = nil
+        busy = false
+        if !keepingScreen { inSession = false }
+    }
+
+    func forget(_ pc: PC) {
+        if active?.id == pc.id { disconnect() }
+        do {
+            try Vault.forget(pc)
+            computers = try Vault.computers()
+        } catch { report(error) }
+    }
+}

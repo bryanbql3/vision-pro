@@ -27,6 +27,7 @@ struct SignalError: LocalizedError {
         case "pin": pair = ("Empreinte du PC ou de l’autorité invalide.", "Invalid PC or authority fingerprint.")
         case "vault": pair = ("Trousseau indisponible.", "Keychain unavailable.")
         case "network": pair = ("Connexion impossible. Vérifiez le réseau et le certificat.", "Connection failed. Check network and certificate.")
+        case "cable": pair = ("Liaison par câble indisponible. Ouvrez Vision-Pro sur le PC et rebranchez le câble.", "Cable link unavailable. Open Vision-Pro on the PC and plug the cable back in.")
         case "media": pair = ("Vidéo indisponible.", "Video unavailable.")
         default: pair = ("Message de protocole invalide.", "Invalid protocol message.")
         }

@@ -11,11 +11,13 @@ use super::inject::SharedRect;
 use super::mf_encoder::{self, EncodedFrame, MfEncoder};
 use super::sw_encoder::SoftwareEncoder;
 use crate::config::{CodecId, VideoSettings};
+use crate::media::cable::WINDOW;
 use crate::media::codec;
 use crate::media::rtc::{EncodedVideo, PipelineCommand, PipelineEvent, PipelineStats};
 use crate::protocol::{AppliedVideo, ClientDisplay, DisplayInfo};
 use crossbeam_channel::Receiver;
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -33,6 +35,10 @@ pub struct PipelineConfig {
     pub prevent_sleep: bool,
     /// Conservative bitrate used until the receiver's TWCC estimate is known.
     pub initial_bitrate_kbps: u32,
+    /// Lowest target in automatic bitrate mode (0 for network sessions).
+    pub floor_kbps: u32,
+    /// Cable flow control: encoding pauses while this many frames are unacknowledged.
+    pub outstanding: Option<Arc<AtomicU32>>,
 }
 
 enum Encoder {
@@ -81,6 +87,7 @@ pub fn display_infos(outputs: &[Output]) -> Vec<DisplayInfo> {
 struct FrameSink {
     video: tokio::sync::mpsc::Sender<EncodedVideo>,
     epoch: Instant,
+    outstanding: Option<Arc<AtomicU32>>,
 }
 
 impl FrameSink {
@@ -88,14 +95,26 @@ impl FrameSink {
     /// dropped and the next one must be a keyframe).
     fn send(&self, data: Vec<u8>, keyframe: bool, captured_at: Instant) -> bool {
         let rtp_time = (captured_at.duration_since(self.epoch).as_micros() as u64) * 9 / 100;
-        self.video
+        let sent = self
+            .video
             .try_send(EncodedVideo {
                 data,
                 keyframe,
                 captured_at,
                 rtp_time,
             })
-            .is_ok()
+            .is_ok();
+        if let (true, Some(count)) = (sent, &self.outstanding) {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        sent
+    }
+
+    /// True while the iPad has not caught up with the frames already sent.
+    fn blocked(&self) -> bool {
+        self.outstanding
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::SeqCst) >= WINDOW)
     }
 
     /// Capture time of a hardware frame, recovered from its sample time.
@@ -132,7 +151,11 @@ fn run(
     stats: Arc<Mutex<PipelineStats>>,
 ) {
     let epoch = Instant::now();
-    let sink = FrameSink { video, epoch };
+    let sink = FrameSink {
+        video,
+        epoch,
+        outstanding: config.outstanding.clone(),
+    };
     let mut failures = 0u32;
     let mut last_bitrate_request: Option<u32> = None;
 
@@ -173,7 +196,10 @@ fn run(
             let native = (duplicator.width, duplicator.height);
             let (width, height) = codec::resolve_size(&config.video, native, &config.client);
             let fps = codec::resolve_fps(&config.video, output.refresh_hz, config.client.refresh_hz);
-            let target = codec::resolve_bitrate(&config.video, (width, height), fps, config.codec);
+            let mut target = codec::resolve_bitrate(&config.video, (width, height), fps, config.codec);
+            if config.video.bitrate == crate::config::BitrateMode::Auto {
+                target = target.max(config.floor_kbps);
+            }
             let spec = codec::profile_spec(config.video.profile);
             {
                 let mut s = stats.lock();
@@ -322,6 +348,11 @@ fn run(
             if awaiting {
                 timeout = timeout.min(OUTPUT_POLL);
             }
+            if sink.blocked() {
+                // Wait for an acknowledgement instead of spinning on the capture.
+                timeout = OUTPUT_POLL;
+                std::thread::sleep(Duration::from_millis(1));
+            }
             let capture_start = Instant::now();
             match duplicator.acquire(timeout.as_millis().clamp(0, 100) as u32) {
                 Ok(Acquire::Frame) => {
@@ -355,7 +386,8 @@ fn run(
 
             let since = last_encode.elapsed();
             let flush = awaiting && !flushed && !dirty && since >= interval;
-            let due = duplicator.has_frame
+            let due = !sink.blocked()
+                && duplicator.has_frame
                 && ((dirty && since + Duration::from_millis(1) >= interval)
                     || since >= IDLE_REFRESH
                     || (force_keyframe && since >= interval)

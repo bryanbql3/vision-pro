@@ -3,6 +3,7 @@
 //! Security model, protocol and architecture are documented in `docs/` at the repository root.
 
 pub mod agent;
+pub mod cable;
 pub mod config;
 pub mod crypto;
 pub mod discovery;

@@ -3,10 +3,10 @@ html, body, #root { width: 100%; height: 100%; overflow: hidden; }
 body { background: #0a0a0b; }
 button { cursor: pointer; }
 .desktop-loading { width: 100%; height: 100%; display: grid; place-content: center; justify-items: center; gap: 14px; color: var(--vp-text-2); }
-.desktop-shell { height: 100%; display: grid; grid-template-columns: var(--sidebar-w) 1fr; background: radial-gradient(circle at 80% -20%, rgba(255,255,255,.045), transparent 34%), var(--vp-bg-raised); }
-.sidebar { min-width: 0; padding: 28px 14px 18px; display: flex; flex-direction: column; border-right: 1px solid var(--vp-hairline); background: rgba(12,12,13,.88); }
+.desktop-shell { height: 100%; display: grid; grid-template-columns: var(--sidebar-w) 1fr; grid-template-rows: minmax(0, 1fr); background: radial-gradient(circle at 80% -20%, rgba(255,255,255,.045), transparent 34%), var(--vp-bg-raised); }
+.sidebar { min-width: 0; min-height: 0; padding: 28px 14px 18px; display: flex; flex-direction: column; border-right: 1px solid var(--vp-hairline); background: rgba(12,12,13,.88); }
 .desktop-wordmark { padding: 0 12px 28px; font-size: 17px; font-weight: 720; letter-spacing: -.025em; }
-.sidebar nav { display: flex; flex-direction: column; gap: 3px; }
+.sidebar nav { display: flex; flex-direction: column; gap: 3px; min-height: 0; overflow-y: auto; }
 .nav-item { min-height: 40px; padding: 0 11px; display: flex; align-items: center; gap: 11px; border: 0; border-radius: 10px; color: var(--vp-text-2); background: transparent; text-align: left; font-size: 13.5px; transition: color var(--vp-fast), background var(--vp-fast); }
 .nav-item:hover { color: var(--vp-text); background: var(--vp-fill-3); }
 .nav-item[aria-current="page"] { color: var(--vp-text); background: var(--vp-fill-2); }
@@ -54,3 +54,10 @@ button { cursor: pointer; }
 .usb-copy p:not(.eyebrow) { margin: 0; color: var(--vp-text-2); font-size: 13px; line-height: 1.45; max-width: 620px; }
 .usb-copy small { color: var(--vp-text-3); }
 .sidebar-status .sidebar-usb { display: flex; align-items: center; gap: 5px; color: var(--vp-green); }
+.usb-card[data-tone="idle"] { background: rgba(255,255,255,.03); }
+.usb-card[data-tone="idle"] .usb-glyph { color: var(--vp-text-3); }
+.connect-cable { margin-top: 18px; display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 14px; background: var(--vp-fill-3); }
+.connect-cable div { display: flex; flex-direction: column; gap: 2px; } .connect-cable span { color: var(--vp-text-2); font-size: 12px; }
+.connect-cable svg { flex: none; color: var(--vp-text-3); } .connect-cable[data-tone="green"] svg { color: var(--vp-green); } .connect-cable[data-tone="orange"] svg { color: var(--vp-orange); }
+.connect-dialog { max-height: 100%; overflow-y: auto; }
+.connect-dialog .pairing-banner { margin: 18px 0 0; }

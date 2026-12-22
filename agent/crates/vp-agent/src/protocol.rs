@@ -86,6 +86,32 @@ pub struct ClientCodec {
     pub power_efficient: bool,
 }
 
+/// Start of video on the cable tunnel (no SDP: there is no peer connection).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CableOffer {
+    pub t: String,
+    pub video: VideoSettings,
+    pub display: ClientDisplay,
+}
+
+impl CableOffer {
+    pub fn validate(&self) -> Result<(), Invalid> {
+        validate_video(&self.video)?;
+        validate_display(self.display)
+    }
+}
+
+fn validate_display(d: ClientDisplay) -> Result<(), Invalid> {
+    if !(100..=8192).contains(&d.width)
+        || !(100..=8192).contains(&d.height)
+        || !(24.0..=240.0).contains(&d.refresh_hz)
+    {
+        return Err(Invalid("display"));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RtcOffer {
@@ -102,13 +128,7 @@ impl RtcOffer {
             return Err(Invalid("sdp"));
         }
         validate_video(&self.video)?;
-        let d = self.display;
-        if !(100..=8192).contains(&d.width)
-            || !(100..=8192).contains(&d.height)
-            || !(24.0..=240.0).contains(&d.refresh_hz)
-        {
-            return Err(Invalid("display"));
-        }
+        validate_display(self.display)?;
         if self.codecs.len() > 8 {
             return Err(Invalid("codecs"));
         }

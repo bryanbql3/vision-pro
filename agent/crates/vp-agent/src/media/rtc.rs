@@ -186,15 +186,20 @@ enum ChannelKind {
     InputRealtime,
 }
 
-struct State {
-    ctx: RtcContext,
+/// Session state shared by the WebRTC and cable transports.
+pub(crate) struct State {
+    pub(crate) ctx: RtcContext,
     video_mid: Option<Mid>,
     pt: Option<Pt>,
     channels: HashMap<ChannelId, ChannelKind>,
     control: Option<ChannelId>,
     realtime: Option<ChannelId>,
-    connected: bool,
-    ended: bool,
+    /// A peer is listening for control messages / for cursor positions.
+    pub(crate) control_open: bool,
+    pub(crate) cursor_open: bool,
+    pub(crate) pending_cursor: Option<[u8; 20]>,
+    pub(crate) connected: bool,
+    pub(crate) ended: bool,
     rt_filter: SequenceFilter,
     input_window: (Instant, u32),
     input_total: u32,
@@ -204,10 +209,58 @@ struct State {
     last_cursor: Option<(CursorState, Instant)>,
     pending_shapes: Vec<CursorShape>,
     app_watch: bool,
-    last_app: Option<String>,
+    pub(crate) last_app: Option<String>,
     rtt_ms: Option<f32>,
-    sent_bytes: (u64, Instant, u32),
-    pending_control: Vec<String>,
+    pub(crate) sent_bytes: (u64, Instant, u32),
+    pub(crate) pending_control: Vec<String>,
+}
+
+impl State {
+    pub(crate) fn new(ctx: RtcContext) -> State {
+        let app_watch = ctx.settings.input.detect_active_app;
+        State {
+            ctx,
+            video_mid: None,
+            pt: None,
+            channels: HashMap::new(),
+            control: None,
+            realtime: None,
+            control_open: false,
+            cursor_open: false,
+            pending_cursor: None,
+            connected: false,
+            ended: false,
+            rt_filter: SequenceFilter::default(),
+            input_window: (Instant::now(), 0),
+            input_total: 0,
+            invalid_input: 0,
+            last_keyframe_request: Instant::now() - Duration::from_secs(5),
+            cursor_seq: 0,
+            last_cursor: None,
+            pending_shapes: vec![],
+            app_watch,
+            last_app: None,
+            rtt_ms: None,
+            sent_bytes: (0, Instant::now(), 0),
+            pending_control: vec![],
+        }
+    }
+
+    /// Opens the control side: permission, current video and cursor shapes go out first.
+    pub(crate) fn announce(&mut self) {
+        self.control_open = true;
+        let control = self.ctx.control_allowed.load(Ordering::SeqCst);
+        self.pending_control
+            .push(json!({ "t": "permission", "control": control }).to_string());
+        if let Some(video) = self.ctx.info.read().video.clone() {
+            self.pending_control
+                .push(json!({ "t": "video.applied", "video": video }).to_string());
+        }
+        for shape in std::mem::take(&mut self.pending_shapes) {
+            queue_shape(self, &shape);
+        }
+        self.last_app = None;
+    }
 }
 
 pub async fn run(negotiated: Negotiated, ctx: RtcContext) {
@@ -275,30 +328,7 @@ pub async fn run(negotiated: Negotiated, ctx: RtcContext) {
     }
     drop(net_tx);
 
-    let app_watch = ctx.settings.input.detect_active_app;
-    let mut state = State {
-        ctx,
-        video_mid: None,
-        pt: None,
-        channels: HashMap::new(),
-        control: None,
-        realtime: None,
-        connected: false,
-        ended: false,
-        rt_filter: SequenceFilter::default(),
-        input_window: (Instant::now(), 0),
-        input_total: 0,
-        invalid_input: 0,
-        last_keyframe_request: Instant::now() - Duration::from_secs(5),
-        cursor_seq: 0,
-        last_cursor: None,
-        pending_shapes: vec![],
-        app_watch,
-        last_app: None,
-        rtt_ms: None,
-        sent_bytes: (0, Instant::now(), 0),
-        pending_control: vec![],
-    };
+    let mut state = State::new(ctx);
 
     let mut ticker = tokio::time::interval(Duration::from_millis(500));
     let mut connect_deadline = Some(Instant::now() + Duration::from_secs(20));
@@ -315,6 +345,12 @@ pub async fn run(negotiated: Negotiated, ctx: RtcContext) {
                 if let Some(mut channel) = rtc.channel(id) {
                     let _ = channel.write(false, message.as_bytes());
                 }
+            }
+            continue;
+        }
+        if let Some(payload) = state.pending_cursor.take() {
+            if let Some(mut channel) = state.realtime.and_then(|id| rtc.channel(id)) {
+                let _ = channel.write(true, &payload);
             }
             continue;
         }
@@ -336,7 +372,7 @@ pub async fn run(negotiated: Negotiated, ctx: RtcContext) {
             }
             event = state.ctx.events.recv() => {
                 let Some(event) = event else { break };
-                handle_pipeline_event(&mut rtc, &mut state, event);
+                handle_pipeline_event(&mut state, event);
             }
             _ = tokio::time::sleep(wait) => {
                 if rtc.handle_input(Input::Timeout(Instant::now())).is_err() {
@@ -436,26 +472,12 @@ fn handle_event(rtc: &mut Rtc, state: &mut State, event: Event) {
             match kind {
                 ChannelKind::Control => {
                     state.control = Some(id);
-                    let displays = {
-                        let stats = state.ctx.stats.lock();
-                        (stats.min_kbps, stats.max_kbps)
-                    };
-                    let _ = displays;
-                    let control = state.ctx.control_allowed.load(Ordering::SeqCst);
-                    state
-                        .pending_control
-                        .push(json!({ "t": "permission", "control": control }).to_string());
-                    if let Some(video) = state.ctx.info.read().video.clone() {
-                        state
-                            .pending_control
-                            .push(json!({ "t": "video.applied", "video": video }).to_string());
-                    }
-                    for shape in std::mem::take(&mut state.pending_shapes) {
-                        queue_shape(state, &shape);
-                    }
-                    state.last_app = None;
+                    state.announce();
                 }
-                ChannelKind::InputRealtime => state.realtime = Some(id),
+                ChannelKind::InputRealtime => {
+                    state.realtime = Some(id);
+                    state.cursor_open = true;
+                }
                 ChannelKind::Input => {}
             }
         }
@@ -522,7 +544,7 @@ fn select_pt(rtc: &mut Rtc, mid: Mid, codec: CodecId) -> Option<Pt> {
     best.map(|(_, pt)| pt)
 }
 
-fn handle_input(state: &mut State, data: &[u8], realtime: bool) {
+pub(crate) fn handle_input(state: &mut State, data: &[u8], realtime: bool) {
     if !state.ctx.control_allowed.load(Ordering::Relaxed) {
         return;
     }
@@ -574,7 +596,7 @@ fn handle_input(state: &mut State, data: &[u8], realtime: bool) {
     }
 }
 
-fn handle_control(state: &mut State, data: &[u8]) {
+pub(crate) fn handle_control(state: &mut State, data: &[u8]) {
     if data.len() > 16 * 1024 {
         state.invalid_input += 1;
         return;
@@ -634,7 +656,7 @@ fn handle_control(state: &mut State, data: &[u8]) {
 }
 
 fn queue_shape(state: &mut State, shape: &CursorShape) {
-    if state.control.is_none() {
+    if !state.control_open {
         state.pending_shapes.retain(|s| s.id != shape.id);
         state.pending_shapes.push(shape.clone());
         state.pending_shapes.truncate(8);
@@ -668,14 +690,16 @@ fn write_video(rtc: &mut Rtc, state: &mut State, video: EncodedVideo) {
     }
 }
 
-fn handle_pipeline_event(rtc: &mut Rtc, state: &mut State, event: PipelineEvent) {
+pub(crate) fn handle_pipeline_event(state: &mut State, event: PipelineEvent) {
     match event {
         PipelineEvent::Cursor {
             state: cursor,
             width,
             height,
         } => {
-            let Some(id) = state.realtime else { return };
+            if !state.cursor_open {
+                return;
+            }
             let now = Instant::now();
             if let Some((last, at)) = state.last_cursor {
                 if last == cursor || now.duration_since(at) < Duration::from_millis(7) {
@@ -686,11 +710,13 @@ fn handle_pipeline_event(rtc: &mut Rtc, state: &mut State, event: PipelineEvent)
             state.cursor_seq = state.cursor_seq.wrapping_add(1);
             let x = cursor.x as f32 / width.max(1) as f32;
             let y = cursor.y as f32 / height.max(1) as f32;
-            let payload =
-                input::encode_cursor(x, y, cursor.shape_id, cursor.visible, state.cursor_seq);
-            if let Some(mut channel) = rtc.channel(id) {
-                let _ = channel.write(true, &payload);
-            }
+            state.pending_cursor = Some(input::encode_cursor(
+                x,
+                y,
+                cursor.shape_id,
+                cursor.visible,
+                state.cursor_seq,
+            ));
         }
         PipelineEvent::CursorShape(shape) => queue_shape(state, &shape),
         PipelineEvent::Applied(video) => {
@@ -714,7 +740,7 @@ fn handle_pipeline_event(rtc: &mut Rtc, state: &mut State, event: PipelineEvent)
     }
 }
 
-fn periodic(state: &mut State) {
+pub(crate) fn periodic(state: &mut State) {
     let elapsed = state.sent_bytes.1.elapsed();
     if elapsed >= Duration::from_secs(1) {
         let kbps = (state.sent_bytes.0 as f64 * 8.0 / 1000.0 / elapsed.as_secs_f64()) as u32;
@@ -734,14 +760,14 @@ fn periodic(state: &mut State) {
             info.stats = Some(stats.clone());
             info.rtt_ms = state.rtt_ms;
         }
-        if state.control.is_some() {
+        if state.control_open {
             state
                 .pending_control
                 .push(json!({ "t": "stats", "stats": stats, "rttMs": state.rtt_ms }).to_string());
         }
         (state.ctx.on_change)();
     }
-    if state.app_watch && state.control.is_some() {
+    if state.app_watch && state.control_open {
         let exe = crate::platform::system::foreground_executable();
         if exe != state.last_app {
             if let Some(name) = &exe {

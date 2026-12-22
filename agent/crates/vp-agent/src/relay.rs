@@ -10,7 +10,7 @@
 
 use crate::agent::Core;
 use crate::security::{Severity, Verdict};
-use crate::signaling::{self, Route, SignalTransport};
+use crate::signaling::{self, Route, SignalTransport, Wire};
 use crate::util::{b64u, from_b64u, now_ms};
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::{Mutex, RwLock};
@@ -716,14 +716,14 @@ impl SignalTransport for TungsteniteTransport {
         Ok(())
     }
 
-    async fn recv_text(&mut self) -> Option<anyhow::Result<String>> {
+    async fn recv(&mut self) -> Option<anyhow::Result<Wire>> {
         loop {
             match self.0.next().await? {
                 Ok(Message::Text(text)) => {
                     if text.len() > 96 * 1024 {
                         return Some(Err(anyhow::anyhow!("oversized signaling message")));
                     }
-                    return Some(Ok(text.to_string()));
+                    return Some(Ok(Wire::Text(text.to_string())));
                 }
                 Ok(Message::Binary(_)) => {
                     return Some(Err(anyhow::anyhow!("binary signaling not allowed")))

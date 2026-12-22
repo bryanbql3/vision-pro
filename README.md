@@ -53,7 +53,11 @@ npm run test:e2e:usb -w @vision-pro/protocol
 npm run tauri --workspace @vision-pro/desktop -- build
 ```
 
-## USB Direct
+## Direct cable (native iPad app)
+
+With the native iPad app ([apps/ipad-native](apps/ipad-native/README.md)), a plain USB cable is enough: no Personal Hotspot, IP network or Wi-Fi. The agent reaches the app through Apple's USB service (installed with **Apple Devices** on Windows), and the same pinned TLS session carries H.264 video, cursor, Pencil, touch and keyboard. If the cable is absent or does not answer, the app uses local Wi-Fi. Test it without a tablet with `npm run test:e2e:cable -w @vision-pro/protocol`.
+
+## USB Direct (web client and Android tethering)
 
 Plug the iPad (or an Android tablet) into the PC with a cable: Vision-Pro detects it instantly and the whole session — signaling, video, cursor and input — goes through the cable, with no Wi-Fi or router. A Wi-Fi session in progress moves onto the cable when it is plugged in, and falls back to Wi-Fi within about a second when it is unplugged, without a black frame.
 

@@ -26,15 +26,20 @@ pub struct Discovery {
     name: String,
     agent_id: String,
     port: u16,
+    fingerprint: String,
+    authority: String,
 }
 
 impl Discovery {
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         agent_id: &str,
         computer_name: &str,
         hostname: &str,
         ips: &[Ipv4Addr],
         port: u16,
+        fingerprint: &str,
+        authority: &str,
         nearby: Arc<RwLock<Vec<NearbyAgent>>>,
     ) -> anyhow::Result<Discovery> {
         let daemon = mdns_sd::ServiceDaemon::new()?;
@@ -50,7 +55,8 @@ impl Discovery {
             .collect();
         // New interfaces (a USB tethering adapter, another Wi-Fi) are bound quickly.
         let _ = daemon.set_ip_check_interval(2);
-        let info = service_info(&instance, &host, &name, agent_id, ips, port)?;
+        let keys = (fingerprint, authority);
+        let info = service_info(&instance, &host, &name, agent_id, keys, ips, port)?;
         let fullname = info.get_fullname().to_string();
         daemon.register(info)?;
 
@@ -105,6 +111,8 @@ impl Discovery {
             name,
             agent_id: agent_id.to_string(),
             port,
+            fingerprint: fingerprint.to_string(),
+            authority: authority.to_string(),
         })
     }
 
@@ -116,6 +124,7 @@ impl Discovery {
             &self.host,
             &self.name,
             &self.agent_id,
+            (&self.fingerprint, &self.authority),
             ips,
             self.port,
         ) {
@@ -134,10 +143,20 @@ fn service_info(
     host: &str,
     name: &str,
     agent_id: &str,
+    (fingerprint, authority): (&str, &str),
     ips: &[Ipv4Addr],
     port: u16,
 ) -> anyhow::Result<mdns_sd::ServiceInfo> {
-    let properties = [("id", agent_id), ("name", name), ("v", "1")];
+    // Public values only: the iPad app needs them to pin this PC before pairing, and pairing
+    // itself is still authorized by the code shown on the PC.
+    let properties = [
+        ("id", agent_id),
+        ("name", name),
+        ("v", "1"),
+        ("fp", fingerprint),
+        ("ca", authority),
+        ("native", "1"),
+    ];
     let ip_list: Vec<std::net::IpAddr> = ips.iter().map(|ip| std::net::IpAddr::V4(*ip)).collect();
     Ok(mdns_sd::ServiceInfo::new(
         SERVICE_TYPE,

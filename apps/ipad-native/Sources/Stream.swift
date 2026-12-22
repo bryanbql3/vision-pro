@@ -25,6 +25,33 @@ enum VideoSDP {
     }
 }
 
+/// What the drawing surface needs from a transport, Wi-Fi (WebRTC) or cable.
+@MainActor
+protocol MediaLink: AnyObject {
+    var allowed: Bool { get }
+    /// 20-byte cursor updates from the PC.
+    var onCursor: ((Data) -> Void)? { get set }
+    var onControl: ((Message) -> Void)? { get set }
+    func input(_ data: Data, fast: Bool)
+    func command(_ message: Message)
+    func close()
+}
+
+/// Video request shared by both transports.
+@MainActor
+enum StreamOffer {
+    static func message(type: String) -> Message {
+        let screen = UIScreen.main
+        let bounds = screen.bounds.size
+        let profile = UserDefaults.standard.string(forKey: "quality") ?? "low-latency"
+        let settings = ["profile": profile, "resolution": "auto", "fps": "auto", "bitrate": "auto", "codec": "auto"]
+        let display = ["width": min(8192, Int(bounds.width * screen.scale)),
+                       "height": min(8192, Int(bounds.height * screen.scale)),
+                       "refreshHz": screen.maximumFramesPerSecond]
+        return ["t": type, "video": settings, "display": display]
+    }
+}
+
 final class Stream: NSObject, RTCDataChannelDelegate {
     private static let factory: RTCPeerConnectionFactory = {
         RTCInitializeSSL()
@@ -36,6 +63,7 @@ final class Stream: NSObject, RTCDataChannelDelegate {
     private let video: RTCRtpTransceiver
     private(set) var allowed: Bool
     var onCursor: ((Data) -> Void)?
+    var onControl: ((Message) -> Void)?
     var onFailure: (() -> Void)?
 
     init(allowed: Bool) throws {
@@ -89,15 +117,10 @@ final class Stream: NSObject, RTCDataChannelDelegate {
         }
         guard let sdp = peer.localDescription?.sdp, sdp.contains("a=candidate:"), sdp.utf8.count <= 48000
         else { throw SignalError("media") }
-        let screen = UIScreen.main
-        let bounds = screen.bounds.size
-        let profile = UserDefaults.standard.string(forKey: "quality") ?? "low-latency"
-        let settings = ["profile": profile, "resolution": "auto", "fps": "auto", "bitrate": "auto", "codec": "auto"]
-        let display = ["width": min(8192, Int(bounds.width * screen.scale)),
-                       "height": min(8192, Int(bounds.height * screen.scale)),
-                       "refreshHz": screen.maximumFramesPerSecond]
-        try await signal.offer(["t": "rtc.offer", "sdp": sdp, "video": settings,
-                                "display": display, "codecs": VideoSDP.codecs(sdp)])
+        var message = StreamOffer.message(type: "rtc.offer")
+        message["sdp"] = sdp
+        message["codecs"] = VideoSDP.codecs(sdp)
+        try signal.offer(message)
     }
 
     func answer(_ sdp: String) async throws -> RTCVideoTrack {
@@ -129,19 +152,25 @@ final class Stream: NSObject, RTCDataChannelDelegate {
             if dataChannel.label == "vp-input-rt", buffer.isBinary {
                 self.onCursor?(buffer.data)
             } else if dataChannel.label == "vp-control", !buffer.isBinary,
-                      let obj = try? JSONSerialization.jsonObject(with: buffer.data) as? Message,
-                      obj["t"] as? String == "permission" {
-                self.allowed = obj["control"] as? Bool == true
+                      let obj = try? JSONSerialization.jsonObject(with: buffer.data) as? Message {
+                if obj["t"] as? String == "permission" { self.allowed = obj["control"] as? Bool == true }
+                self.onControl?(obj)
             }
         }
     }
 
+    func setAllowed(_ value: Bool) { allowed = value }
+
     func close() {
         onFailure = nil
         onCursor = nil
+        onControl = nil
         peer.close()
     }
 }
+
+// Declared apart so that conforming does not move the whole class to the main actor.
+extension Stream: MediaLink {}
 
 struct VideoSurface: UIViewRepresentable {
     let track: RTCVideoTrack

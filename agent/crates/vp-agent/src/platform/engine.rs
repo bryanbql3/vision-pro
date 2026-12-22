@@ -4,15 +4,22 @@
 use super::gpu;
 use super::inject::InjectorHandle;
 use super::pipeline::{self, PipelineConfig};
-use crate::config::NetworkMode;
+use crate::config::{BitrateMode, CodecId, CodecSetting, NetworkMode};
+use crate::media::cable::{self, CableCommand, WINDOW};
 use crate::media::codec::{self, EncoderCapability};
 use crate::media::rtc::{self, PipelineCommand, PipelineStats, RtcContext};
-use crate::media::{MediaContext, MediaEngine, MediaHandle, MediaRequest, MediaStarted};
+use crate::media::{
+    CableRequest, CableStarted, MediaContext, MediaEngine, MediaHandle, MediaRequest, MediaStarted,
+};
 use crate::protocol::{AgentCaps, AppliedVideo, EncoderInfo};
 use parking_lot::{Mutex, RwLock};
+use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
+
+/// Automatic bitrate on the cable never goes below this: the link carries far more.
+const CABLE_FLOOR_KBPS: u32 = 40_000;
 
 pub struct WindowsMediaEngine {
     encoders: Mutex<Option<(Instant, Vec<EncoderCapability>)>>,
@@ -55,9 +62,23 @@ struct WindowsMediaHandle {
     pipeline: crossbeam_channel::Sender<PipelineCommand>,
     capture_thread: Option<std::thread::JoinHandle<()>>,
     injector: Option<InjectorHandle>,
+    /// Present on cable sessions.
+    cable: Option<tokio::sync::mpsc::UnboundedSender<CableCommand>>,
 }
 
 impl MediaHandle for WindowsMediaHandle {
+    fn input(&mut self, packet: &[u8]) {
+        self.command(CableCommand::Input(packet.to_vec()));
+    }
+
+    fn control(&mut self, message: serde_json::Value) {
+        self.command(CableCommand::Control(message));
+    }
+
+    fn ack(&mut self, frame: u32) {
+        self.command(CableCommand::Ack(frame));
+    }
+
     fn stop(&mut self) {
         let _ = self.stop.send(true);
         let _ = self.pipeline.send(PipelineCommand::Stop);
@@ -66,6 +87,14 @@ impl MediaHandle for WindowsMediaHandle {
         }
         // Dropping the injector releases every held key, button, pen and touch contact.
         self.injector.take();
+    }
+}
+
+impl WindowsMediaHandle {
+    fn command(&self, command: CableCommand) {
+        if let Some(cable) = &self.cable {
+            let _ = cable.send(command);
+        }
     }
 }
 
@@ -185,6 +214,8 @@ impl MediaEngine for WindowsMediaEngine {
                 display_id: Some(output.id.clone()),
                 prevent_sleep: settings.display.prevent_sleep,
                 initial_bitrate_kbps,
+                floor_kbps: 0,
+                outstanding: None,
             },
             video_tx,
             events_tx,
@@ -228,7 +259,122 @@ impl MediaEngine for WindowsMediaEngine {
                 pipeline: commands_tx,
                 capture_thread: Some(capture_thread),
                 injector: Some(injector),
+                cable: None,
             }),
+        })
+    }
+
+    fn start_cable(
+        &self,
+        request: CableRequest,
+        context: MediaContext,
+    ) -> anyhow::Result<CableStarted> {
+        let settings = context.settings.clone();
+        let video = if settings.streaming.allow_client_overrides {
+            request.video
+        } else {
+            settings.streaming.video
+        };
+        // H.264 on the cable: every iPad decodes it in hardware and it adds the least delay.
+        let encoders = self.encoders();
+        let choice = codec::choose_codec(
+            CodecSetting::H264,
+            video.profile,
+            &[CodecId::H264],
+            &[],
+            &encoders,
+            settings.streaming.encoder,
+        )
+        .ok_or_else(|| anyhow::anyhow!("no H.264 encoder is available on this PC"))?;
+
+        let outputs = gpu::outputs();
+        let output = settings
+            .display
+            .display_id
+            .as_ref()
+            .and_then(|id| outputs.iter().find(|o| &o.id == id))
+            .or_else(|| outputs.iter().find(|o| o.primary))
+            .or(outputs.first())
+            .ok_or_else(|| anyhow::anyhow!("no display is available for capture"))?;
+        let size = codec::resolve_size(&video, (output.width(), output.height()), &request.display);
+        let fps = codec::resolve_fps(&video, output.refresh_hz, request.display.refresh_hz);
+        let mut kbps = codec::resolve_bitrate(&video, size, fps, choice.codec);
+        if video.bitrate == BitrateMode::Auto {
+            kbps = kbps.max(CABLE_FLOOR_KBPS);
+        }
+
+        let display_rect: Arc<RwLock<RECT>> = Arc::new(RwLock::new(output.rect));
+        let injector = InjectorHandle::spawn(display_rect.clone(), rtc::input_policy(&settings));
+        let (video_tx, video_rx) = tokio::sync::mpsc::channel(WINDOW as usize + 1);
+        let (events_tx, events_rx) = tokio::sync::mpsc::channel(64);
+        let (commands_tx, commands_rx) = crossbeam_channel::unbounded();
+        let stats = Arc::new(Mutex::new(PipelineStats::default()));
+        let outstanding = Arc::new(AtomicU32::new(0));
+        let capture_thread = pipeline::spawn(
+            PipelineConfig {
+                codec: choice.codec,
+                hardware: choice.encoder.hardware,
+                fallback_reason: None,
+                video,
+                client: request.display,
+                display_id: Some(output.id.clone()),
+                prevent_sleep: settings.display.prevent_sleep,
+                initial_bitrate_kbps: u32::MAX,
+                floor_kbps: CABLE_FLOOR_KBPS,
+                outstanding: Some(outstanding.clone()),
+            },
+            video_tx,
+            events_tx,
+            commands_rx,
+            display_rect,
+            stats.clone(),
+        );
+
+        let applied = AppliedVideo {
+            codec: choice.codec,
+            encoder: choice.encoder.name.clone(),
+            hardware: choice.encoder.hardware,
+            width: size.0,
+            height: size.1,
+            fps,
+            target_kbps: kbps,
+            fallback_reason: None,
+        };
+        context.info.write().video = Some(applied.clone());
+
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let (cable_tx, cable_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (out_tx, out_rx) = tokio::sync::mpsc::channel(WINDOW as usize + 4);
+        let cable_context = RtcContext {
+            codec: choice.codec,
+            video: video_rx,
+            events: events_rx,
+            pipeline: commands_tx.clone(),
+            injector: injector.sender.clone(),
+            control_allowed: context.control_allowed.clone(),
+            info: context.info.clone(),
+            on_change: context.on_change.clone(),
+            stop: stop_rx,
+            stats,
+            settings,
+        };
+        tokio::runtime::Handle::current().spawn(cable::run(
+            cable_context,
+            cable_rx,
+            out_tx,
+            outstanding,
+        ));
+        tracing::info!(device = %request.device_name, encoder = %applied.encoder, "cable streaming session starting");
+        Ok(CableStarted {
+            applied,
+            handle: Box::new(WindowsMediaHandle {
+                stop: stop_tx,
+                pipeline: commands_tx,
+                capture_thread: Some(capture_thread),
+                injector: Some(injector),
+                cable: Some(cable_tx),
+            }),
+            outbound: out_rx,
         })
     }
 }

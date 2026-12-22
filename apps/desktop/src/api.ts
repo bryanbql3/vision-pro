@@ -14,13 +14,15 @@ export interface UsbLink {
   network: 'public' | 'private' | 'domain' | 'unknown'; firewall: 'allowed' | 'blocked' | 'unknown'; internet: boolean; simulated: boolean;
 }
 export interface UsbStatus { enabled: boolean; devices: UsbTablet[]; links: UsbLink[]; }
+/** The direct USB cable path to the iPad app (Apple USB service, no network). */
+export interface CableStatus { service: boolean; devices: number; ready: number; }
 export interface RelayStatus { state: 'disabled' | 'connecting' | 'connected' | 'error'; url?: string | null; error?: string | null; connectedAt?: number | null; udp: boolean; }
 export interface PairingRequest { id: string; deviceId: string; deviceName: string; deviceKind: string; ip: string; sas: string; method: string; createdAt: number; expiresAt: number; }
 export interface AgentStatus {
   running: boolean; error?: string; startedAt?: number; computerName: string; agentId: string; fingerprint: string; hostname: string; port: number; addresses: string[];
   networkMode: 'local-only' | 'remote-access'; relay: RelayStatus; sessions: SessionInfo[]; pendingPairing?: PairingRequest; connectWindowOpen: boolean;
   caps: { encoders: { codec: string; hardware: boolean; name: string }[]; displays: { id: string; name: string; width: number; height: number; refreshHz: number; primary: boolean }[]; activeDisplayId: string; pen: boolean; touch: boolean; maxFps: number };
-  lockedSources: number; storeIntegrityWarning: boolean; version: string; usb: UsbStatus;
+  lockedSources: number; storeIntegrityWarning: boolean; version: string; usb: UsbStatus; cable: CableStatus;
 }
 export interface Device { id: string; name: string; kind: string; pairedAt: number; lastSeenAt?: number; lastIp?: string; status: 'trusted' | 'untrusted' | 'revoked'; permission: 'control' | 'view'; pairingMethod: string; online: boolean; fingerprintDisplay: string; }
 export interface ConnectInfo { url: string; qrSvg: string; code: string; expiresAt: number; computerName: string; fingerprint: string; setupUrl?: string; setupQrSvg?: string; authorityFingerprint: string; }
@@ -43,8 +45,9 @@ const demoSettings: Settings = {
   input: { allowKeyboard: true, allowMouse: true, allowPen: true, allowTouch: true, penMode: 'windows-ink', detectActiveApp: true }, display: { preventSleep: true },
   advanced: { developerLoopback: false, verboseLogging: false, startServiceOnLaunch: true, launchAtLogin: false },
 };
-let demoStatus: AgentStatus = { running: true, computerName: demoSettings.computerName, agentId: 'desktop-preview', fingerprint: '78ED 88B6 50AB 3F4C', hostname: 'vp-preview.local', port: 47800, addresses: ['https://vp-preview.local:47800'], networkMode: 'local-only', relay: { state: 'disabled', udp: false }, sessions: [], connectWindowOpen: false, caps: { encoders: [{ codec: 'h264', hardware: true, name: 'NVIDIA H.264 Encoder' }, { codec: 'hevc', hardware: true, name: 'NVIDIA HEVC Encoder' }, { codec: 'av1', hardware: true, name: 'NVIDIA AV1 Encoder' }], displays: [{ id: 'display-1', name: 'Main Display', width: 2560, height: 1440, refreshHz: 144, primary: true }], activeDisplayId: 'display-1', pen: true, touch: true, maxFps: 120 }, lockedSources: 0, storeIntegrityWarning: false, version: '0.1.0',
-  usb: { enabled: true, devices: [{ id: '05ac:12ab', kind: 'ipad', name: 'iPad Pro', vendorId: 0x05ac, productId: 0x12ab, driverMissing: false }], links: [{ id: '{DEMO}', alias: 'Ethernet 3', description: 'Apple Mobile Device Ethernet', interfaceIndex: 12, localIp: '172.20.10.2', peerIp: '172.20.10.1', kind: 'ipad', deviceName: 'iPad Pro', url: 'wss://172.20.10.2:47800/ws', network: 'public', firewall: 'blocked', internet: true, simulated: false }] } };
+let demoStatus: AgentStatus = { running: true, computerName: demoSettings.computerName, agentId: 'desktop-preview', fingerprint: '78ED 88B6 50AB 3F4C', hostname: 'vp-preview.local', port: 47800, addresses: ['https://vp-preview.local:47800'], networkMode: 'local-only', relay: { state: 'disabled', udp: false }, sessions: [], connectWindowOpen: false, caps: { encoders: [{ codec: 'h264', hardware: true, name: 'NVIDIA H.264 Encoder' }, { codec: 'hevc', hardware: true, name: 'NVIDIA HEVC Encoder' }, { codec: 'av1', hardware: true, name: 'NVIDIA AV1 Encoder' }], displays: [{ id: 'display-1', name: 'Main Display', width: 2560, height: 1440, refreshHz: 144, primary: true }], activeDisplayId: 'display-1', pen: true, touch: true, maxFps: 120 }, lockedSources: 0, storeIntegrityWarning: false, version: '0.2.0',
+  cable: { service: true, devices: 1, ready: 1 },
+  usb: { enabled: true, devices: [], links: [] } };
 
 export const api = {
   status: () => isTauri ? invoke<AgentStatus>('get_status') : Promise.resolve({ ...demoStatus }),

@@ -148,6 +148,8 @@ final class FrameCipher {
     private(set) var epoch: UInt32 = 0
     private(set) var sequence: UInt64 = 0
     private static let limit = 64 * 1024
+    /// A video keyframe at high quality is far larger than a JSON message.
+    private static let videoLimit = 8 * 1024 * 1024
 
     init(keys: SessionKeys, direction: Direction) {
         self.direction = direction
@@ -180,6 +182,39 @@ final class FrameCipher {
         let (nonce, aad) = try parameters()
         do {
             let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: bytes.dropLast(16), tag: bytes.suffix(16))
+            let plain = try AES.GCM.open(box, using: key, authenticating: aad)
+            sequence += 1
+            return plain
+        } catch { throw WireError.authentication }
+    }
+
+    /// Binary messages (video, input on the cable): "VB", epoch, sequence, ciphertext and tag.
+    /// They share the key and sequence counter of the JSON frames.
+    func sealBinary(_ bytes: Data) throws -> Data {
+        guard bytes.count <= Self.limit else { throw WireError.size }
+        let (nonce, aad) = try parameters()
+        let box = try AES.GCM.seal(bytes, using: key, nonce: nonce, authenticating: aad)
+        var frame = Data("VB".utf8)
+        withUnsafeBytes(of: epoch.bigEndian) { frame.append(contentsOf: $0) }
+        withUnsafeBytes(of: sequence.bigEndian) { frame.append(contentsOf: $0) }
+        frame.append(box.ciphertext)
+        frame.append(box.tag)
+        sequence += 1
+        return frame
+    }
+
+    func openBinary(_ input: Data) throws -> Data {
+        let frame = Data(input)
+        guard frame.count >= 30, frame.count <= Self.videoLimit + 30, frame.starts(with: Data("VB".utf8))
+        else { throw WireError.malformed }
+        func number(_ range: Range<Int>) -> UInt64 {
+            frame.subdata(in: range).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        }
+        guard number(2..<6) == UInt64(epoch), number(6..<14) == sequence else { throw WireError.sequence }
+        let (nonce, aad) = try parameters()
+        do {
+            let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: frame.subdata(in: 14..<(frame.count - 16)),
+                                            tag: frame.suffix(16))
             let plain = try AES.GCM.open(box, using: key, authenticating: aad)
             sequence += 1
             return plain

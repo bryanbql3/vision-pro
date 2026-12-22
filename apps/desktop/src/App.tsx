@@ -68,7 +68,7 @@ export function App() {
       <aside className="sidebar">
         <div className="desktop-wordmark">Vision-Pro</div>
         <nav aria-label="Main navigation">{nav.map((item) => <button key={item.id} type="button" className="nav-item" aria-current={page === item.id ? 'page' : undefined} onClick={() => setPage(item.id)}><Icon name={item.icon} size={19} /><span>{item.label}</span>{item.id === 'devices' && devices.length > 0 && <span className="nav-count">{devices.length}</span>}</button>)}</nav>
-        <div className="sidebar-status"><span className="vp-dot" data-tone={status.running ? 'green' : 'red'} /><div><b>{status.running ? 'Ready' : 'Stopped'}</b><small>{status.networkMode === 'local-only' ? 'Local network only' : status.relay.state === 'connected' ? 'Remote access' : 'Relay unreachable'}</small>{status.usb.links.length > 0 && <small className="sidebar-usb"><Icon name="cable" size={12} /> Câble USB actif</small>}</div></div>
+        <div className="sidebar-status"><span className="vp-dot" data-tone={status.running ? 'green' : 'red'} /><div><b>{status.running ? 'Ready' : 'Stopped'}</b><small>{status.networkMode === 'local-only' ? 'Local network only' : status.relay.state === 'connected' ? 'Remote access' : 'Relay unreachable'}</small>{(status.usb.links.length > 0 || status.cable.ready > 0) && <small className="sidebar-usb"><Icon name="cable" size={12} /> {status.cable.ready > 0 ? 'iPad prêt par câble' : 'Câble USB actif'}</small>}</div></div>
       </aside>
 
       <main className="desktop-main">
@@ -89,7 +89,7 @@ export function App() {
           {page === 'about' && <About status={status} />}
         </div>
       </main>
-      {connect && <ConnectDialog info={connect} onRefresh={async () => setConnect(await api.openConnect(true))} onClose={() => { setConnect(null); void api.closeConnect(); }} />}
+      {connect && <ConnectDialog info={connect} status={status} onRespond={async (approve) => { await api.respondPairing(status.pendingPairing!.id, approve); await refresh(); }} onRefresh={async () => setConnect(await api.openConnect(true))} onClose={() => { setConnect(null); void api.closeConnect(); }} />}
     </div>
   );
 }
@@ -98,8 +98,9 @@ function Overview({ status, devices, audit, onConnect, onEmergency, onAllowUsb }
   const session = status.sessions[0];
   return <>
     <section className="status-hero" data-connected={session ? 'true' : undefined}><div className="status-orb"><span className="vp-dot" data-tone={status.running ? 'green' : 'red'} /></div><div className="status-copy"><p className="eyebrow">Status</p><h2>{session ? 'Connected' : status.running ? 'Ready' : 'Service stopped'}</h2><p>{session ? `${session.deviceName} is ${session.permission === 'control' ? 'controlling' : 'viewing'} this PC.` : status.running ? 'Vision-Pro is waiting securely on your private network.' : 'Start the service to make this PC available.'}</p></div>{session ? <Button variant="danger" icon="power" onClick={onEmergency}>Disconnect</Button> : <Button variant="primary" icon="plus" onClick={onConnect} disabled={!status.running}>Connect Device</Button>}</section>
-    <div className="summary-grid"><Summary icon={session?.link === 'usb' ? 'cable' : 'tablet'} label="Connected device" value={session?.deviceName ?? 'None'} detail={session ? `${session.ip}${session.link === 'usb' ? ' · câble USB' : session.viaRelay ? ' · via relay' : ''}` : `${devices.filter((d) => d.status === 'trusted').length} trusted`} /><Summary icon="display" label="Display" value={session?.video ? `${session.video.width} × ${session.video.height}` : status.caps.displays[0]?.name ?? 'Unavailable'} detail={session?.video ? `${session.video.fps} FPS` : `${status.caps.displays[0]?.refreshHz ?? 0} Hz`} /><Summary icon="gauge" label="Latency" value={session?.rttMs != null ? formatMs(session.rttMs) : '—'} detail={session?.stats ? `${session.stats.sentFps.toFixed(0)} FPS sent` : 'No active stream'} /><Summary icon="shield" label="Security" value="Protected" detail={status.networkMode === 'local-only' ? 'Local Only' : 'Remote Access'} /></div>
-    {status.usb.enabled && (status.usb.links.length > 0 || status.usb.devices.length > 0) && <UsbCard usb={status.usb} sessions={status.sessions} onAllow={onAllowUsb} />}
+    <div className="summary-grid"><Summary icon={session?.link === 'usb' ? 'cable' : 'tablet'} label="Connected device" value={session?.deviceName ?? 'None'} detail={session ? session.ip === '127.0.0.1' && session.link === 'usb' ? 'Câble USB direct' : `${session.ip}${session.link === 'usb' ? ' · câble USB' : session.viaRelay ? ' · via relay' : ''}` : `${devices.filter((d) => d.status === 'trusted').length} trusted`} /><Summary icon="display" label="Display" value={session?.video ? `${session.video.width} × ${session.video.height}` : status.caps.displays[0]?.name ?? 'Unavailable'} detail={session?.video ? `${session.video.fps} FPS` : `${status.caps.displays[0]?.refreshHz ?? 0} Hz`} /><Summary icon="gauge" label="Latency" value={session?.rttMs != null ? formatMs(session.rttMs) : '—'} detail={session?.stats ? `${session.stats.sentFps.toFixed(0)} FPS sent` : 'No active stream'} /><Summary icon="shield" label="Security" value="Protected" detail={status.networkMode === 'local-only' ? 'Local Only' : 'Remote Access'} /></div>
+    {status.usb.enabled && <CableCard status={status} />}
+    {status.usb.enabled && showsNetworkUsb(status.usb) && <UsbCard usb={status.usb} sessions={status.sessions} onAllow={onAllowUsb} />}
     {session && <section className="desktop-card"><CardTitle title="Live streaming" subtitle={session.activeApp ?? 'Windows desktop'} action={<Badge tone="green" dot>{session.link === 'usb' ? 'Câble USB' : 'Connected'}</Badge>} /><div className="live-metrics"><Metric value={session.video?.codec.toUpperCase() ?? '—'} label="Codec" /><Metric value={session.video?.hardware ? 'Hardware' : 'Software'} label="Encoder" /><Metric value={formatBitrate(session.stats?.sentKbps)} label="Bitrate" /><Metric value={formatMs(session.stats?.inputProcessMs)} label="Input processing" /></div></section>}
     <section className="desktop-card"><CardTitle title="Recent security activity" subtitle="Security-relevant events from this PC" />{audit.length ? <div className="activity-list">{audit.slice(0, 5).map((entry, i) => <div key={`${entry.ts}-${i}`} className="activity"><span className="vp-dot" data-tone={entry.severity === 'critical' ? 'red' : entry.severity === 'warning' ? 'orange' : 'green'} /><div><b>{entry.message}</b><small>{formatRelative(entry.ts)}</small></div></div>)}</div> : <div className="desktop-empty">No security events yet.</div>}</section>
   </>;
@@ -128,11 +129,40 @@ function relayBadge(mode: Settings['network']['mode'], configured: boolean, rela
   return <Badge tone="orange" dot>Connecting</Badge>;
 }
 
+/** A session whose traffic goes through the direct cable tunnel, not through a network interface. */
+function cableSession(status: AgentStatus) {
+  return status.sessions.find((s) => s.link === 'usb' && !status.usb.links.some((l) => l.localIp === s.localIp));
+}
+
+function cableState(status: AgentStatus): { tone: 'green' | 'orange' | 'idle'; title: string; text: string; badge: string } {
+  const { cable, usb } = status;
+  const live = cableSession(status);
+  if (!usb.enabled) return { tone: 'idle', title: 'Câble USB désactivé', text: 'Activez la diffusion par câble dans Réseau.', badge: 'Désactivé' };
+  if (live) return { tone: 'green', title: `${live.deviceName} diffuse par le câble`, text: 'Image, stylet, tactile et clavier passent directement par le câble, sans Wi-Fi.', badge: 'En direct' };
+  if (!cable.service) return { tone: 'orange', title: 'Service USB d’Apple absent', text: 'Installez « Appareils Apple » depuis le Microsoft Store, puis rebranchez l’iPad. Le Wi-Fi local reste disponible.', badge: 'Action requise' };
+  if (cable.ready > 0) return { tone: 'green', title: 'iPad prêt par câble', text: 'Vision-Pro sur l’iPad voit ce PC : touchez « Se connecter » sur l’iPad.', badge: 'Prêt' };
+  if (cable.devices > 0) return { tone: 'orange', title: 'iPad branché', text: 'Ouvrez Vision-Pro sur l’iPad et touchez « Se fier » si iPadOS le demande.', badge: 'En attente' };
+  return { tone: 'idle', title: 'Aucun iPad branché', text: 'Branchez l’iPad avec un câble USB de données. Sans câble, la connexion passe par le Wi-Fi local.', badge: 'Wi-Fi' };
+}
+
+function CableCard({ status }: { status: AgentStatus }) {
+  const state = cableState(status);
+  return <section className="usb-card" data-tone={state.tone}>
+    <div className="usb-glyph"><Icon name="cable" size={26} /></div>
+    <div className="usb-copy"><p className="eyebrow">Câble USB</p><h2>{state.title}</h2><p>{state.text}</p></div>
+    <Badge tone={state.tone === 'idle' ? undefined : state.tone} dot>{state.badge}</Badge>
+  </section>;
+}
+
+/** The older network-over-cable path: Android tethering, or an iPad that already shares its connection. */
+function showsNetworkUsb(usb: UsbStatus) {
+  return usb.links.length > 0 || usb.devices.some((d) => d.kind === 'android');
+}
+
 /** What the user must do on the tablet so that its cable carries the stream. */
 function usbHint(device: UsbTablet): string {
   if (device.kind === 'android') return 'Sur la tablette : Réglages → Connexions → Point d’accès mobile et modem → activez « Modem USB ».';
-  if (device.driverMissing) return 'Installez « Apple Devices » depuis le Microsoft Store (pilote USB de l’iPad), puis rebranchez le câble.';
-  return 'Sur l’iPad : Réglages → Partage de connexion → activez « Autoriser d’autres utilisateurs », puis touchez « Se fier » si l’iPad le demande (iPad Wi-Fi + Cellular).';
+  return 'Ouvrez Vision-Pro sur l’appareil Apple : le câble suffit, sans partage de connexion.';
 }
 
 function linkState(link: UsbLink): { tone: 'green' | 'orange'; text: string; action?: string } {
@@ -213,12 +243,12 @@ function NetworkPage({ status, settings, save, onAllowUsb }: PageProps & { onAll
     </Group>}
     {remote && <p className="about-note">Pair each iPad once on the local network. It then connects from anywhere: the PC key is pinned, pairing codes are always required through the relay, and video stays DTLS-SRTP encrypted.</p>}
     <Group title="Câble USB">
-      <Row icon="cable" title="Diffusion par câble USB" subtitle="Détecte la tablette branchée et fait passer tout le flux par le câble" accessory={<Switch label="Diffusion par câble USB" checked={network.usbDirect} onChange={(usbDirect) => patch({ usbDirect })} />} />
+      <Row icon="cable" title="Diffusion par câble USB" subtitle="Connexion directe par le câble, prioritaire sur le Wi-Fi" accessory={<Switch label="Diffusion par câble USB" checked={network.usbDirect} onChange={(usbDirect) => patch({ usbDirect })} />} />
+      {network.usbDirect && <Row icon="tablet" title={cableState(status).title} subtitle={cableState(status).text} accessory={<Badge tone={cableState(status).tone === 'idle' ? undefined : cableState(status).tone as 'green' | 'orange'} dot>{cableState(status).badge}</Badge>} />}
       {network.usbDirect && status.usb.links.map((link) => <Row key={link.id} icon="tablet" title={link.deviceName} subtitle={`${linkState(link).text} · ${link.localIp} · ${link.alias}`} accessory={linkState(link).action ? <Button size="sm" variant="primary" onClick={() => void onAllowUsb(link)}>{linkState(link).action}</Button> : <Badge tone="green" dot>Actif</Badge>} />)}
-      {network.usbDirect && status.usb.devices.filter((d) => !status.usb.links.some((l) => l.kind === d.kind)).map((device) => <Row key={device.id} icon="tablet" title={`${device.name} branché`} subtitle={usbHint(device)} accessory={<Badge tone="orange" dot>En attente</Badge>} />)}
-      {network.usbDirect && !status.usb.links.length && !status.usb.devices.length && <Row title="Aucune tablette branchée" subtitle="Branchez l’iPad en USB-C ou avec un câble Lightning ; il est détecté instantanément." />}
+      {network.usbDirect && status.usb.devices.filter((d) => d.kind === 'android' && !status.usb.links.some((l) => l.kind === d.kind)).map((device) => <Row key={device.id} icon="tablet" title={`${device.name} branché`} subtitle={usbHint(device)} accessory={<Badge tone="orange" dot>En attente</Badge>} />)}
     </Group>
-    {network.usbDirect && <p className="about-note">Le câble transporte la connexion chiffrée, l’image et les commandes : aucune box ni Wi-Fi n’est nécessaire. L’iPad crée la liaison réseau par le câble grâce au Partage de connexion ; si le câble est débranché, la session repasse aussitôt par le Wi-Fi.</p>}
+    {network.usbDirect && <p className="about-note">iPad : le câble transporte directement la connexion chiffrée, l’image et les commandes, sans box, Wi-Fi ni partage de connexion. Si le câble est débranché, l’application repasse par le Wi-Fi local. Android : activez le modem USB.</p>}
     <Group title="Discovery"><Row title="Advertise this PC nearby" accessory={<Switch label="Advertise this PC nearby" checked={network.advertiseMdns} onChange={(advertiseMdns) => patch({ advertiseMdns })} />} /><Row title="Allow nearby pairing requests" subtitle="Windows approval is always required" accessory={<Switch label="Allow nearby pairing" checked={network.allowNearbyPairing} onChange={(allowNearbyPairing) => patch({ allowNearbyPairing })} />} /><NumberSetting label="Secure local port" suffix="TCP" value={network.httpsPort} min={1024} max={65535} onChange={(httpsPort) => patch({ httpsPort })} /></Group></SettingsCard>;
 }
 
@@ -235,12 +265,13 @@ function Metric({ value, label }: { value: string; label: string }) { return <di
 function CardTitle({ title, subtitle, action }: { title: string; subtitle: string; action?: React.ReactNode }) { return <header className="card-title"><div><h2>{title}</h2><p>{subtitle}</p></div>{action}</header>; }
 function Empty({ icon, title, text }: { icon: IconName; title: string; text: string }) { return <div className="desktop-empty large"><Icon name={icon} size={38} /><h2>{title}</h2><p>{text}</p></div>; }
 
-function PairingBanner({ request, onRespond }: { request: AgentStatus['pendingPairing'] & {}; onRespond: (approve: boolean) => Promise<void> }) { return <div className="pairing-banner"><div className="pairing-device"><span><Icon name="tablet" /></span><div><p>Connection request</p><h2>{request.deviceName}</h2><small>{request.deviceKind} · {request.ip} · {request.method}</small></div></div><div className="pairing-code"><small>VERIFY CODE</small><b>{request.sas}</b></div><div className="pairing-actions"><Button variant="danger" onClick={() => void onRespond(false)}>Decline</Button><Button variant="primary" onClick={() => void onRespond(true)}>Allow</Button></div></div>; }
+function PairingBanner({ request, onRespond }: { request: AgentStatus['pendingPairing'] & {}; onRespond: (approve: boolean) => Promise<void> }) { return <div className="pairing-banner"><div className="pairing-device"><span><Icon name="tablet" /></span><div><p>Connection request</p><h2>{request.deviceName}</h2><small>{request.deviceKind} · {request.ip === '127.0.0.1' ? 'câble USB' : request.ip} · {request.method}</small></div></div><div className="pairing-code"><small>VERIFY CODE</small><b>{request.sas}</b></div><div className="pairing-actions"><Button variant="danger" onClick={() => void onRespond(false)}>Decline</Button><Button variant="primary" onClick={() => void onRespond(true)}>Allow</Button></div></div>; }
 
-function ConnectDialog({ info, onRefresh, onClose }: { info: ConnectInfo; onRefresh: () => Promise<void>; onClose: () => void }) {
+function ConnectDialog({ info, status, onRespond, onRefresh, onClose }: { info: ConnectInfo; status: AgentStatus; onRespond: (approve: boolean) => Promise<void>; onRefresh: () => Promise<void>; onClose: () => void }) {
+  const cable = cableState(status);
   const src = `data:image/svg+xml,${encodeURIComponent(info.setupQrSvg ?? info.qrSvg)}`;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
   const remaining = info.expiresAt - now;
-  return <div className="dialog-scrim"><section className="connect-dialog" role="dialog" aria-modal="true" aria-labelledby="connect-title"><div className="connect-head"><div><p className="eyebrow">Secure pairing</p><h2 id="connect-title">Connect your iPad</h2></div><IconButton icon="close" label="Close" onClick={onClose} /></div><div className="connect-grid"><div className="qr-wrap"><img src={src} alt="Vision-Pro secure pairing QR code" /></div><div className="connect-copy"><ol><li>Open Vision-Pro on your iPad.</li><li>Scan this QR code or enter the code below.</li><li>Confirm the matching security code on this PC.</li></ol><div className="pair-code"><span>PAIRING CODE</span><b>{info.code}</b></div><p className="expires">{remaining > 0 ? `Expire dans ${formatDuration(remaining)}` : 'Code expiré — générez-en un nouveau'}</p><Button icon="refresh" onClick={() => void onRefresh()}>New code</Button></div></div><div className="trust-note"><Icon name="shield" /><span><b>Discovery is not authorization.</b> This PC grants no control until you explicitly approve the request.</span></div></section></div>;
+  return <div className="dialog-scrim"><section className="connect-dialog" role="dialog" aria-modal="true" aria-labelledby="connect-title"><div className="connect-head"><div><p className="eyebrow">Secure pairing</p><h2 id="connect-title">Connect your iPad</h2></div><IconButton icon="close" label="Close" onClick={onClose} /></div>{status.pendingPairing && <PairingBanner request={status.pendingPairing} onRespond={onRespond} />}<div className="connect-cable" data-tone={cable.tone}><Icon name="cable" /><div><b>{cable.title}</b><span>{cable.text}</span></div></div><div className="connect-grid"><div className="qr-wrap"><img src={src} alt="Vision-Pro secure pairing QR code" /></div><div className="connect-copy"><ol><li>Ouvrez Vision-Pro sur l’iPad, câble branché ou sur le même Wi-Fi.</li><li>Dans « Jumelage », touchez ce PC puis saisissez le code ci-dessous.</li><li>Vérifiez que le nombre affiché est le même, puis autorisez ici.</li></ol><p className="expires">Sans l’application (Safari sur l’iPad) : scannez le QR.</p><div className="pair-code"><span>PAIRING CODE</span><b>{info.code}</b></div><p className="expires">{remaining > 0 ? `Expire dans ${formatDuration(remaining)}` : 'Code expiré — générez-en un nouveau'}</p><Button icon="refresh" onClick={() => void onRefresh()}>New code</Button></div></div><div className="trust-note"><Icon name="shield" /><span><b>Discovery is not authorization.</b> Ce PC n’accorde aucun contrôle tant que vous ne l’avez pas autorisé.</span></div></section></div>;
 }

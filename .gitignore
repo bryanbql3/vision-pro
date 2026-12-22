@@ -1,4 +1,5 @@
 node_modules/
+livrables/
 dist/
 target/
 *.log

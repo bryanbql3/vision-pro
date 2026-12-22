@@ -289,6 +289,10 @@ pub struct SecureChannel {
     rx: Directional,
 }
 
+/// "VB", epoch (u32 BE), sequence (u64 BE), then ciphertext and tag.
+pub const BINARY_MAGIC: [u8; 2] = *b"VB";
+pub const BINARY_HEADER: usize = 14;
+
 impl SecureChannel {
     pub fn new(keys: &SessionKeys, role: Role) -> Self {
         let (tx, rx) = match role {
@@ -331,6 +335,54 @@ impl SecureChannel {
             self.tx.advance();
         }
         frames
+    }
+
+    /// Encrypts one binary message (video, input). It shares the key and sequence counter of the
+    /// JSON frames. The second value is the rekey frame to send right after it, if any.
+    pub fn seal_binary(&mut self, plain: &[u8]) -> (Vec<u8>, Option<EncryptedFrame>) {
+        let (nonce, aad) = self.tx.nonce_aad(self.tx.epoch, self.tx.seq);
+        let mut out = Vec::with_capacity(BINARY_HEADER + plain.len() + 16);
+        out.extend_from_slice(&BINARY_MAGIC);
+        out.extend_from_slice(&self.tx.epoch.to_be_bytes());
+        out.extend_from_slice(&self.tx.seq.to_be_bytes());
+        out.extend_from_slice(plain);
+        let tag = self
+            .tx
+            .cipher
+            .encrypt_in_place_detached(&nonce.into(), &aad, &mut out[BINARY_HEADER..])
+            .expect("aes-gcm encrypt");
+        out.extend_from_slice(&tag);
+        self.tx.seq += 1;
+        let rekey = self.tx.needs_rekey().then(|| {
+            let message = serde_json::json!({ "t": "rekey", "epoch": self.tx.epoch + 1 });
+            let frame = self.encrypt_one(&serde_json::to_vec(&message).expect("json serialize"));
+            self.tx.advance();
+            frame
+        });
+        (out, rekey)
+    }
+
+    /// Decrypts one binary message.
+    pub fn open_binary(&mut self, frame: &[u8]) -> Result<Vec<u8>, ChannelError> {
+        if frame.len() < BINARY_HEADER + 16
+            || frame.len() > BINARY_HEADER + 64 * 1024 + 16
+            || frame[..2] != BINARY_MAGIC
+        {
+            return Err(ChannelError::Malformed);
+        }
+        let epoch = u32::from_be_bytes(frame[2..6].try_into().expect("four bytes"));
+        let seq = u64::from_be_bytes(frame[6..14].try_into().expect("eight bytes"));
+        if epoch != self.rx.epoch || seq != self.rx.seq {
+            return Err(ChannelError::Sequence);
+        }
+        let (nonce, aad) = self.rx.nonce_aad(epoch, seq);
+        let mut data = frame[BINARY_HEADER..].to_vec();
+        self.rx
+            .cipher
+            .decrypt_in_place(&nonce.into(), &aad, &mut data)
+            .map_err(|_| ChannelError::Auth)?;
+        self.rx.seq += 1;
+        Ok(data)
     }
 
     /// Decrypts a frame. Returns `Ok(None)` when the frame was an internal rekey.
@@ -389,6 +441,22 @@ mod tests {
         raw[0] ^= 1;
         next.d = b64u(&raw);
         assert_eq!(server.open(&next), Err(ChannelError::Auth));
+    }
+
+    #[test]
+    fn binary_frames_share_the_sequence_and_reject_replay() {
+        let keys = derive_session_keys(&[3u8; 32], [4u8; 32]);
+        let mut server = SecureChannel::new(&keys, Role::Server);
+        let mut client = SecureChannel::new(&keys, Role::Client);
+        let text = client.seal(&serde_json::json!({"t": "a"}));
+        assert!(server.open(&text[0]).unwrap().is_some());
+        let (frame, rekey) = client.seal_binary(&[1, 2, 3]);
+        assert!(rekey.is_none());
+        assert_eq!(server.open_binary(&frame).unwrap(), vec![1, 2, 3]);
+        assert_eq!(server.open_binary(&frame), Err(ChannelError::Sequence));
+        let (mut tampered, _) = client.seal_binary(&[9]);
+        *tampered.last_mut().unwrap() ^= 1;
+        assert_eq!(server.open_binary(&tampered), Err(ChannelError::Auth));
     }
 
     #[test]

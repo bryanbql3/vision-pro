@@ -9,8 +9,11 @@
 use crate::agent::Core;
 use crate::crypto::{self, EncryptedFrame, Role, SecureChannel};
 use crate::events::{AgentEvent, PairingRequestInfo};
-use crate::media::{MediaContext, MediaHandle, MediaRequest};
-use crate::protocol::{ClientInit, ClientProve, DeviceRotate, PairRequest, RtcOffer};
+use crate::media::cable::{CableOut, IN_ACK, IN_INPUT};
+use crate::media::{CableRequest, MediaContext, MediaHandle, MediaRequest};
+use crate::protocol::{
+    CableOffer, ClientInit, ClientProve, DeviceRotate, PairRequest, RtcOffer,
+};
 use crate::security::Severity;
 use crate::session::{EndReason, Link, SessionCommand, SessionInfo};
 use crate::store::{DeviceStatus, Permission};
@@ -34,6 +37,15 @@ const MAX_FRAME: usize = 96 * 1024;
 pub enum Route {
     Direct,
     Relay,
+    /// The USB cable tunnel: no network is involved.
+    Cable,
+}
+
+/// One message of the transport. Binary messages only carry video and input on a cable session.
+#[derive(Debug)]
+pub enum Wire {
+    Text(String),
+    Binary(Vec<u8>),
 }
 
 /// Minimal transport abstraction so the same session logic runs over the local WebSocket or a relay.
@@ -42,10 +54,14 @@ pub trait SignalTransport: Send {
         &mut self,
         text: String,
     ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send;
-    /// `None` when the peer closed the transport.
-    fn recv_text(
+    fn send_binary(
         &mut self,
-    ) -> impl std::future::Future<Output = Option<anyhow::Result<String>>> + Send;
+        _data: Vec<u8>,
+    ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send {
+        async { anyhow::bail!("binary messages are not supported on this link") }
+    }
+    /// `None` when the peer closed the transport.
+    fn recv(&mut self) -> impl std::future::Future<Output = Option<anyhow::Result<Wire>>> + Send;
     fn close(&mut self) -> impl std::future::Future<Output = ()> + Send;
 }
 
@@ -67,6 +83,7 @@ struct Ctx<'a, T: SignalTransport> {
 fn link_of(core: &Core, route: Route, local: Option<IpAddr>) -> Link {
     match route {
         Route::Relay => Link::Relay,
+        Route::Cable => Link::Usb,
         Route::Direct if local.is_some_and(|ip| core.usb.read().link_for(ip).is_some()) => {
             Link::Usb
         }
@@ -109,8 +126,8 @@ impl<T: SignalTransport> Ctx<'_, T> {
     }
 
     async fn recv_plain(&mut self) -> Result<Value, Abort> {
-        let text = match timeout(STEP_TIMEOUT, self.transport.recv_text()).await {
-            Ok(Some(Ok(text))) => text,
+        let text = match timeout(STEP_TIMEOUT, self.transport.recv()).await {
+            Ok(Some(Ok(Wire::Text(text)))) => text,
             Ok(_) => return Err(Abort::Closed),
             Err(_) => return Err(self.fail("expired", None).await),
         };
@@ -125,6 +142,40 @@ impl<T: SignalTransport> Ctx<'_, T> {
                 Err(self.fail("protocol", None).await)
             }
         }
+    }
+}
+
+/// Sends an already framed binary message (video or cursor) of a cable session.
+async fn send_cable<T: SignalTransport>(
+    transport: &mut T,
+    channel: &mut SecureChannel,
+    out: CableOut,
+) -> Result<(), Abort> {
+    match out {
+        CableOut::Binary(data) => {
+            let (frame, rekey) = channel.seal_binary(&data);
+            transport
+                .send_binary(frame)
+                .await
+                .map_err(|_| Abort::Closed)?;
+            if let Some(rekey) = rekey {
+                let text = serde_json::to_string(&rekey).expect("frame json");
+                transport.send_text(text).await.map_err(|_| Abort::Closed)?;
+            }
+            Ok(())
+        }
+        CableOut::Control(message) => {
+            let message: Value = serde_json::from_str(&message).map_err(|_| Abort::Closed)?;
+            send_secure(transport, channel, json!({ "t": "cable.control", "m": message })).await
+        }
+    }
+}
+
+/// Waits forever when the session has no cable stream.
+async fn next_cable_out(rx: &mut Option<mpsc::Receiver<CableOut>>) -> Option<CableOut> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -166,8 +217,8 @@ async fn recv_secure<T: SignalTransport>(
     wait: Duration,
 ) -> Incoming {
     loop {
-        let text = match timeout(wait, transport.recv_text()).await {
-            Ok(Some(Ok(text))) => text,
+        let text = match timeout(wait, transport.recv()).await {
+            Ok(Some(Ok(Wire::Text(text)))) => text,
             Ok(_) => return Incoming::Closed,
             Err(_) => return Incoming::Violation("timeout"),
         };
@@ -232,7 +283,7 @@ async fn session<T: SignalTransport>(
     let server_nonce = random_bytes::<32>();
     let commit = crypto::commit(&server_eph_raw, &server_nonce);
     let window_open = core.pairing.window().is_some();
-    let nearby_pairing = settings.network.allow_nearby_pairing && route == Route::Direct;
+    let nearby_pairing = settings.network.allow_nearby_pairing && route != Route::Relay;
     ctx.send_plain(json!({
         "t": "hello",
         "v": crate::protocol::PROTOCOL_VERSION,
@@ -543,6 +594,22 @@ async fn session<T: SignalTransport>(
     .await
 }
 
+fn media_context(
+    core: &Arc<Core>,
+    control_allowed: &Arc<AtomicBool>,
+    info: &Arc<parking_lot::RwLock<SessionInfo>>,
+) -> MediaContext {
+    let events = core.events.clone();
+    MediaContext {
+        control_allowed: control_allowed.clone(),
+        info: info.clone(),
+        settings: core.settings.read().clone(),
+        on_change: Arc::new(move || {
+            let _ = events.send(AgentEvent::SessionsChanged);
+        }),
+    }
+}
+
 /// Stopping media joins the capture thread; keep the other async workers running meanwhile.
 fn stop_media(handle: &mut Box<dyn MediaHandle>) {
     match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
@@ -556,9 +623,9 @@ fn stop_media(handle: &mut Box<dyn MediaHandle>) {
 /// Resolves when the transport closes (used while waiting for an approval).
 async fn wait_for_close<T: SignalTransport>(transport: &mut T, channel: &mut SecureChannel) {
     loop {
-        match transport.recv_text().await {
-            None | Some(Err(_)) => return,
-            Some(Ok(text)) => {
+        match transport.recv().await {
+            None | Some(Err(_) | Ok(Wire::Binary(_))) => return,
+            Some(Ok(Wire::Text(text))) => {
                 if let Incoming::Message(v) = open_secure(channel, &text) {
                     if v["t"] == "session.close" {
                         return;
@@ -589,7 +656,7 @@ async fn run_session<T: SignalTransport>(
     });
     // The TURN credential outlives the whole session so allocations can be refreshed until it ends.
     let relay_media = match route {
-        Route::Direct => None,
+        Route::Direct | Route::Cable => None,
         Route::Relay => {
             let ttl = settings.security.session_max_minutes as u64 * 60 + 600;
             match core.relay.issue(ttl).await {
@@ -693,12 +760,46 @@ async fn run_session<T: SignalTransport>(
         send_secure(transport, &mut channel, ready).await?;
 
         let mut media: Option<Box<dyn MediaHandle>> = None;
+        let mut cable_out: Option<mpsc::Receiver<CableOut>> = None;
         let deadline = Instant::now() + max_duration;
         let reason = loop {
             tokio::select! {
-                incoming = transport.recv_text() => {
+                out = next_cable_out(&mut cable_out) => {
+                    match out {
+                        Some(out) => {
+                            if send_cable(transport, &mut channel, out).await.is_err() {
+                                break EndReason::Stopped;
+                            }
+                        }
+                        // The capture ended on its own; the iPad restarts video if it wants to.
+                        None => cable_out = None,
+                    }
+                }
+                incoming = transport.recv() => {
                     let text = match incoming {
-                        Some(Ok(text)) => text,
+                        Some(Ok(Wire::Text(text))) => text,
+                        Some(Ok(Wire::Binary(data))) => {
+                            // Input and frame acknowledgements of a cable session.
+                            match channel.open_binary(&data) {
+                                Ok(plain) if link == Link::Usb => {
+                                    if let Some(media) = media.as_mut() {
+                                        match plain.split_first() {
+                                            Some((&IN_INPUT, packet)) => media.input(packet),
+                                            Some((&IN_ACK, id)) if id.len() == 4 => {
+                                                media.ack(u32::from_le_bytes(id.try_into().expect("four bytes")));
+                                            }
+                                            _ => break EndReason::Error,
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    core.audit.record(Severity::Warning, "session.violation", "Session ended: invalid binary message.").ip(ip).device(&record.id, &record.name);
+                                    core.guard.record_failure(ip);
+                                    break EndReason::Error;
+                                }
+                            }
+                            continue;
+                        }
                         _ => break EndReason::Stopped,
                     };
                     let message = match open_secure(&mut channel, &text) {
@@ -723,15 +824,8 @@ async fn run_session<T: SignalTransport>(
                             if let Some(mut old) = media.take() {
                                 stop_media(&mut old);
                             }
-                            let context = MediaContext {
-                                control_allowed: control_allowed.clone(),
-                                info: info.clone(),
-                                settings: core.settings.read().clone(),
-                                on_change: {
-                                    let events = core.events.clone();
-                                    Arc::new(move || { let _ = events.send(AgentEvent::SessionsChanged); })
-                                },
-                            };
+                            cable_out = None;
+                            let context = media_context(core, &control_allowed, &info);
                             let request = MediaRequest {
                                 offer,
                                 session_id: session_id.to_string(),
@@ -759,6 +853,51 @@ async fn run_session<T: SignalTransport>(
                                     send_secure(transport, &mut channel, json!({ "t": "rtc.error", "message": "The PC could not start streaming." })).await?;
                                 }
                                 Err(_) => break EndReason::Error,
+                            }
+                        }
+                        Some("cable.offer") if link == Link::Usb => {
+                            let offer = match serde_json::from_value::<CableOffer>(message) {
+                                Ok(o) if o.validate().is_ok() => o,
+                                _ => {
+                                    core.guard.record_failure(ip);
+                                    break EndReason::Error;
+                                }
+                            };
+                            if let Some(mut old) = media.take() {
+                                cable_out = None;
+                                stop_media(&mut old);
+                            }
+                            let context = media_context(core, &control_allowed, &info);
+                            let request = CableRequest {
+                                video: offer.video,
+                                display: offer.display,
+                                device_name: record.name.clone(),
+                            };
+                            let engine = core.media.clone();
+                            let started = tokio::task::spawn_blocking(move || engine.start_cable(request, context)).await;
+                            match started {
+                                Ok(Ok(started)) => {
+                                    {
+                                        let mut i = info.write();
+                                        i.streaming = true;
+                                        i.video = Some(started.applied.clone());
+                                    }
+                                    let _ = core.events.send(AgentEvent::SessionsChanged);
+                                    send_secure(transport, &mut channel, json!({ "t": "cable.answer", "video": started.applied })).await?;
+                                    cable_out = Some(started.outbound);
+                                    media = Some(started.handle);
+                                }
+                                Ok(Err(error)) => {
+                                    tracing::error!(%error, "cable media start failed");
+                                    core.audit.record(Severity::Warning, "media.error", format!("Streaming could not start: {error}")).device(&record.id, &record.name);
+                                    send_secure(transport, &mut channel, json!({ "t": "rtc.error", "message": "The PC could not start streaming." })).await?;
+                                }
+                                Err(_) => break EndReason::Error,
+                            }
+                        }
+                        Some("cable.control") if link == Link::Usb => {
+                            if let Some(media) = media.as_mut() {
+                                media.control(message["m"].clone());
                             }
                         }
                         Some("session.close") => break EndReason::User,
@@ -813,6 +952,7 @@ async fn run_session<T: SignalTransport>(
                 _ = tokio::time::sleep_until(deadline) => break EndReason::Expired,
             }
         };
+        drop(cable_out);
         if let Some(mut handle) = media.take() {
             stop_media(&mut handle);
         }
