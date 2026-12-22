@@ -27,7 +27,10 @@ final class CableBridge: ObservableObject {
 
     func start() {
         if tunnelListener == nil { tunnelListener = listen(on: tunnelPort) { [weak self] in self?.accept($0) } }
-        if proxyListener == nil { proxyListener = listen(on: 0) { [weak self] in self?.bridge($0) } }
+        // The port is picked here rather than left to the system: the client has to be told which one.
+        if proxyListener == nil {
+            proxyListener = listen(on: UInt16.random(in: 49_152...60_999), exclusive: true) { [weak self] in self?.bridge($0) }
+        }
     }
 
     func stop() {
@@ -43,9 +46,10 @@ final class CableBridge: ObservableObject {
         peer = nil
     }
 
-    private func listen(on port: UInt16, handler: @escaping (NWConnection) -> Void) -> NWListener? {
+    private func listen(on port: UInt16, exclusive: Bool = false,
+                        handler: @escaping (NWConnection) -> Void) -> NWListener? {
         let parameters = NWParameters.tcp
-        parameters.allowLocalEndpointReuse = true
+        parameters.allowLocalEndpointReuse = !exclusive
         let endpoint = NWEndpoint.Port(rawValue: port) ?? .any
         // Loopback only: nothing on the Wi-Fi network can ever reach these ports.
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: endpoint)
@@ -58,8 +62,8 @@ final class CableBridge: ObservableObject {
                 guard let self, let listener else { return }
                 switch state {
                 case .ready where self.proxyListener === listener:
-                    self.proxyPort = listener.port?.rawValue
-                case .failed:
+                    self.proxyPort = port
+                case .failed, .waiting:
                     listener.cancel()
                     if self.tunnelListener === listener { self.tunnelListener = nil }
                     if self.proxyListener === listener {

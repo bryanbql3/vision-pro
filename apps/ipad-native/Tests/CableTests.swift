@@ -76,13 +76,13 @@ final class CableTests: XCTestCase {
         let bridge = CableBridge(tunnelPort: 47911)
         bridge.start()
         defer { bridge.stop() }
-        try await waitUntil { bridge.proxyPort != nil }
+        try await waitUntil("local port") { bridge.proxyPort != nil }
 
         let pc = NWConnection(host: "127.0.0.1", port: 47911, using: .tcp)
         defer { pc.cancel() }
         try await connect(pc)
         try await send(pc, try preamble() + Data([0x0A]))
-        try await waitUntil { bridge.peer != nil }
+        try await waitUntil("PC introduction") { bridge.peer != nil }
         XCTAssertEqual(bridge.peer?.name, "Atelier")
 
         let port = try XCTUnwrap(bridge.proxyPort.flatMap { NWEndpoint.Port(rawValue: $0) })
@@ -98,12 +98,12 @@ final class CableTests: XCTestCase {
     }
 
     @MainActor
-    private func waitUntil(_ condition: () -> Bool) async throws {
+    private func waitUntil(_ step: String, _ condition: () -> Bool) async throws {
         for _ in 0..<200 {
             if condition() { return }
             try await Task.sleep(for: .milliseconds(25))
         }
-        XCTFail("timed out")
+        XCTFail("timed out waiting for the \(step)")
         throw CancellationError()
     }
 
