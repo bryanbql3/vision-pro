@@ -123,8 +123,11 @@ struct WheelPage: Equatable {
 struct WheelMenu: Equatable {
     let pages: [String: WheelPage]
     let start: [String]
+    /// Sections in the order they are listed in the settings.
+    let order: [String]
 
     init(_ pages: [WheelPage], start: [String]) {
+        order = pages.map(\.id)
         self.pages = Dictionary(uniqueKeysWithValues: pages.map { ($0.id, $0) })
         self.start = start
     }
@@ -376,26 +379,90 @@ enum WheelCatalog {
     }
 }
 
-/// The user's own shortcuts, one per seat of a wheel page.
-enum WheelStore {
-    private static let key = "wheelCustom"
+/// One seat changed by the user.
+struct Shortcut: Codable, Equatable {
+    var label: String
+    var keys: [UInt16]
+}
 
-    static func all() -> [String: WheelItem] {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return [:] }
-        return (try? JSONDecoder().decode([String: WheelItem].self, from: data)) ?? [:]
+/// The user's changes to the ring, shared with the PC: the newest edit wins.
+struct RingDocument: Codable, Equatable {
+    var updated: Int64 = 0
+    var items: [String: Shortcut] = [:]
+
+    var message: [String: Any] {
+        ["t": "ring.save", "updated": updated,
+         "items": items.mapValues { ["label": $0.label, "keys": $0.keys.map(Int.init)] as [String: Any] }]
+    }
+
+    init(updated: Int64 = 0, items: [String: Shortcut] = [:]) {
+        self.updated = updated
+        self.items = items
+    }
+
+    init?(message: [String: Any]) {
+        var fields = message
+        fields["t"] = nil
+        guard JSONSerialization.isValidJSONObject(fields),
+              let data = try? JSONSerialization.data(withJSONObject: fields),
+              let document = try? JSONDecoder().decode(RingDocument.self, from: data) else { return nil }
+        self = document
+    }
+}
+
+enum WheelStore {
+    private static let key = "ringDocument"
+    static let changed = Notification.Name("ringChanged")
+
+    static func document() -> RingDocument {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return RingDocument() }
+        return (try? JSONDecoder().decode(RingDocument.self, from: data)) ?? RingDocument()
+    }
+
+    static func store(_ document: RingDocument) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(document), forKey: key)
     }
 
     static func save(_ item: WheelItem?, page: String, seat: Int) {
-        var items = all()
-        items["\(page).\(seat)"] = item
-        UserDefaults.standard.set(try? JSONEncoder().encode(items), forKey: key)
+        var document = document()
+        if let item, case .keys(let steps) = item.action, let keys = steps.first {
+            document.items["\(page).\(seat)"] = Shortcut(label: String(item.label.prefix(24)), keys: keys)
+        } else {
+            document.items["\(page).\(seat)"] = nil
+        }
+        commit(document)
     }
 
-    static func reset() { UserDefaults.standard.removeObject(forKey: key) }
+    static func reset() {
+        var document = document()
+        document.items = [:]
+        commit(document)
+    }
+
+    private static func commit(_ edited: RingDocument) {
+        var document = edited
+        document.updated = max(Int64(Date().timeIntervalSince1970 * 1000), document.updated + 1)
+        store(document)
+        NotificationCenter.default.post(name: changed, object: nil)
+    }
+
+    /// Takes the PC's copy when it is newer. Returns the local one when the PC must take it instead.
+    static func merge(_ remote: RingDocument) -> RingDocument? {
+        let local = document()
+        if remote.updated > local.updated { store(remote) }
+        return local.updated > remote.updated ? local : nil
+    }
 
     static func applied(to page: WheelPage) -> WheelPage {
-        let custom = all()
-        let items = page.items.enumerated().map { custom["\(page.id).\($0.offset)"] ?? $0.element }
+        let custom = document().items
+        let items = page.items.enumerated().map { seat -> WheelItem in
+            var item = seat.element
+            if item.opens == nil, let shortcut = custom["\(page.id).\(seat.offset)"] {
+                item.label = shortcut.label
+                item.action = .keys([shortcut.keys])
+            }
+            return item
+        }
         return WheelPage(id: page.id, title: page.title, items: items, leave: page.leave)
     }
 }
@@ -625,7 +692,10 @@ enum ShortcutKeys {
         }
         for number in 1...12 { list.append(("F\(number)", UInt16(111 + number))) }
         list += [("Tab", 9), ("Space", 32), ("Enter", 13), ("Esc", 27), ("Delete", 46), ("Backspace", 8),
-                 ("Home", 36), ("Num .", 110)]
+                 ("Home", 36), ("End", 35), ("Page ↑", 33), ("Page ↓", 34),
+                 ("←", 37), ("↑", 38), ("→", 39), ("↓", 40), (",", 188), (".", 190)]
+        for number in 0...9 { list.append(("Num \(number)", UInt16(96 + number))) }
+        list.append(("Num .", 110))
         return list
     }()
 }
@@ -684,6 +754,59 @@ private struct ShortcutEditor: View {
                         dismiss()
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The ring of one application, edited from the settings.
+struct RingSettings: View {
+    private struct Seat: Identifiable {
+        let page: String
+        let index: Int
+        let item: WheelItem
+        var id: String { "\(page).\(index)" }
+    }
+
+    @State private var app = CreativeApp.blender
+    @State private var edited: Seat?
+    @State private var revision = 0
+
+    var body: some View {
+        let menu = WheelCatalog.menu(app: app, context: app == .blender ? AppContext(mode: "OBJECT") : nil,
+                                     brushes: [])
+        Form {
+            Picker(localized("Logiciel", "Application"), selection: $app) {
+                ForEach(CreativeApp.allCases.filter { $0 != .other }) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            if let menu {
+                ForEach(menu.order.filter { $0 != "blender.sculpt" && $0 != "blender.paint" && $0 != "blender.view" },
+                        id: \.self) { id in
+                    if let page = menu.pages[id].map(WheelStore.applied) {
+                        Section(page.title) {
+                            ForEach(Array(page.items.enumerated()), id: \.offset) { index, item in
+                                if item.opens == nil {
+                                    Button { edited = Seat(page: id, index: index, item: item) } label: {
+                                        Label(item.label, systemImage: item.symbol).foregroundStyle(.white)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Button(localized("Tout réinitialiser", "Reset everything"), role: .destructive) {
+                WheelStore.reset()
+                revision += 1
+            }
+        }
+        .id("\(app.rawValue).\(revision)")
+        .navigationTitle(localized("Anneau d’actions", "Action ring"))
+        .sheet(item: $edited) { seat in
+            ShortcutEditor(item: seat.item) { item in
+                WheelStore.save(item, page: seat.page, seat: seat.index)
+                revision += 1
             }
         }
     }

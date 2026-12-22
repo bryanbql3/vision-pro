@@ -296,7 +296,8 @@ try {
     if (done) pending = read();
   }
   const unacknowledged = videos.length - stalledFrom;
-  assert.ok(unacknowledged <= 3, `${unacknowledged} frames queued without acknowledgement`);
+  // The window is 3, checked before encoding: one frame already inside the encoder still comes out.
+  assert.ok(unacknowledged <= 4, `${unacknowledged} frames queued without acknowledgement`);
   console.log(`✓ flow control: ${unacknowledged} frame(s) sent without acknowledgement`);
   pending.catch(() => undefined);
 

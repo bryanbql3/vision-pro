@@ -18,6 +18,7 @@ pub mod paths;
 pub mod platform;
 pub mod protocol;
 pub mod relay;
+pub mod ring;
 pub mod security;
 pub mod server;
 pub mod session;

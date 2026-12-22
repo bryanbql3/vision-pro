@@ -56,6 +56,8 @@ Vérifier sur matériel le câble et le débit, le premier jumelage et la reconn
   application's colour and closes when the PC leaves it.
 - Slide towards a seat or tap it. Resting on a section opens it, resting on the centre goes back
   (Blender and Maya also leave edit/component mode). Hold a tool to replace its shortcut.
-- Blender modes, brushes and primitives need the add-on installed from Windows:
-  Input → Blender module.
+- Blender modes, brushes and primitives come from an add-on that Vision-Pro installs on the PC while
+  "Detect active creative app" is on (restart Blender once).
+- Labels and shortcuts are editable in the iPad settings or in Windows (Input); the newest edit wins.
+- In Blender and Maya one finger draws a selection box, two move the view, three orbit, a pinch zooms.
 - "No picture" turns the iPad into a drawing tablet (also available in Windows: Display).

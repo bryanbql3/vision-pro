@@ -249,7 +249,7 @@ impl Agent {
     }
 
     pub fn start_service(&self) -> anyhow::Result<()> {
-        crate::bridge::refresh_addon();
+        crate::bridge::sync_addon(self.core.settings.read().input.detect_active_app);
         let mut service = self.service.lock();
         if service.is_some() {
             return Ok(());
@@ -705,9 +705,14 @@ impl Agent {
         if previous.network.usb_direct != next.network.usb_direct {
             crate::usb::wake(&self.core);
         }
+        if previous.input.detect_active_app != next.input.detect_active_app {
+            crate::bridge::sync_addon(next.input.detect_active_app);
+        }
         if previous.display.send_video != next.display.send_video {
             // Tablets come straight back and get, or lose, the picture.
-            self.core.sessions.end_all(crate::session::EndReason::Stopped);
+            self.core
+                .sessions
+                .end_all(crate::session::EndReason::Stopped);
         }
 
         let restart = previous.network.https_port != next.network.https_port

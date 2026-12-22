@@ -62,3 +62,18 @@ button { cursor: pointer; }
 .connect-cable svg { flex: none; color: var(--vp-text-3); } .connect-cable[data-tone="green"] svg { color: var(--vp-text); } .connect-cable[data-tone="orange"] svg { color: var(--vp-orange); }
 .connect-dialog { max-height: 100%; overflow-y: auto; }
 .connect-dialog .pairing-banner { margin: 18px 0 0; }
+
+.ring-editor { display: flex; flex-direction: column; gap: 14px; padding: 12px; }
+.ring-apps { display: flex; gap: 8px; }
+.ring-app { flex: 1; padding: 8px; border-radius: 10px; border: 1px solid transparent; background: rgba(255, 255, 255, 0.06); color: inherit; font: inherit; cursor: pointer; }
+.ring-app[aria-selected='true'] { color: #fff; }
+.ring-app.blender[aria-selected='true'] { background: #e87d0d; }
+.ring-app.maya[aria-selected='true'] { background: #0d8ca3; }
+.ring-app.zbrush[aria-selected='true'] { background: #804a29; }
+.ring-app.photoshop[aria-selected='true'] { background: #1c6bc7; }
+.ring-page h4 { margin: 0 0 6px; font-size: 12px; opacity: 0.6; }
+.ring-seat { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin-bottom: 6px; }
+.ring-seat input, .ring-keys, .ring-reset { min-width: 0; padding: 7px 10px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.1); background: rgba(255, 255, 255, 0.04); color: inherit; font: inherit; }
+.ring-keys, .ring-reset { cursor: pointer; }
+.ring-keys:focus { border-color: var(--vp-blue); }
+.ring-reset:disabled { opacity: 0.25; cursor: default; }

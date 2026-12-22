@@ -259,6 +259,14 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
     private var hovering = false
     private var hoverPoint: CGPoint?
     private var squeezeOpened = false
+    /// Fingers driving the 3D view, and the buttons and keys that gesture holds on the PC.
+    private var gestures = FingerGestures()
+    private var gestureIDs = [ObjectIdentifier: Int]()
+    private var gestureApp = CreativeApp.other
+    private var gestureKeys: [UInt16] = []
+    private var moved = [Int: CGPoint]()
+    // Three-finger swipes belong to the view, not to the system's undo.
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
     private let cursor = UIImageView(image: UIImage(systemName: "arrow.up.left"))
     private let catcher = KeyboardCatcher()
 
@@ -311,6 +319,7 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
     }
 
     @objc func reset() {
+        cancelGestures()
         controller.release()
         ids.removeAll()
         fingers.removeAll()
@@ -445,6 +454,69 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
 
     // MARK: Contacts
 
+    /// Fingers navigate in Blender and Maya; elsewhere they are real touches on the PC.
+    private func navigate(_ touch: UITouch, _ phase: UInt8) -> Bool {
+        let id = ObjectIdentifier(touch)
+        let location = touch.preciseLocation(in: self)
+        if phase == 1 {
+            if gestureIDs.isEmpty { gestureApp = controller.app }
+            guard gestureApp == .blender || gestureApp == .maya else { return false }
+            if rejectsPalm && pencilNearby { return true }
+            let slot = (0..<10).first { !gestureIDs.values.contains($0) } ?? 0
+            gestureIDs[id] = slot
+            gestures.begin(slot, at: location)
+            return true
+        }
+        guard let slot = gestureIDs[id] else { return gestureApp == .blender || gestureApp == .maya }
+        if phase == 2 {
+            moved[slot] = location
+        } else {
+            emit(gestures.end(slot, cancelled: phase == 5))
+            gestureIDs[id] = nil
+        }
+        return true
+    }
+
+    private func cancelGestures() {
+        emit(gestures.cancel())
+        gestureIDs.removeAll()
+    }
+
+    private func emit(_ commands: [FingerGestures.Command]) {
+        // A finger must not paint or sculpt by accident.
+        let brushing = controller.context.map { $0.mode == "SCULPT" || $0.mode.hasPrefix("PAINT") } ?? false
+        for command in commands {
+            switch command {
+            case .click(let point):
+                if brushing { continue }
+                let at = unit(point)
+                controller.send { $0.button(0, down: true, at: at) }
+                controller.send { $0.button(0, down: false, at: at) }
+            case .begin(let kind, let point):
+                if brushing && kind == .select { continue }
+                let binding = FingerGestures.binding(kind, app: gestureApp)
+                gestureKeys = binding.keys.filter { !controller.held.contains($0) }
+                for key in gestureKeys { controller.send { $0.key(key, down: true) } }
+                let at = unit(point)
+                controller.send { $0.button(binding.button, down: true, at: at) }
+            case .move(let point):
+                let at = unit(point)
+                controller.send({ $0.move(at) }, fast: true)
+            case .end(let kind, let point):
+                if brushing && kind == .select { continue }
+                let button = FingerGestures.binding(kind, app: gestureApp).button
+                let at = unit(point)
+                controller.send { $0.button(button, down: false, at: at) }
+                for key in gestureKeys { controller.send { $0.key(key, down: false) } }
+                gestureKeys = []
+            case .zoom(let steps, let point):
+                let at = unit(point)
+                // Fingers apart come closer: that is the wheel turned away from the user.
+                controller.send { $0.wheel(CGPoint(x: 0, y: CGFloat(-steps) * 120), at: at) }
+            }
+        }
+    }
+
     private func samples(_ touches: Set<UITouch>, _ event: UIEvent?, _ phase: UInt8) {
         var contacts = [Contact]()
         for touch in touches {
@@ -456,6 +528,7 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
             case .pencil:
                 if phase == 1 {
                     cancelFingers()
+                    if rejectsPalm { cancelGestures() }
                     pencils.insert(id)
                 }
                 guard pencils.contains(id) else { continue }
@@ -495,6 +568,7 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
                 else { controller.send { $0.button(button, down: phase == 1, at: p) } }
                 if phase >= 3 { mouse[id] = nil }
             default:
+                if ids[id] == nil, navigate(touch, phase) { continue }
                 if phase == 1 {
                     // The hand resting on the screen while drawing is not a finger gesture.
                     if rejectsPalm && pencilNearby { continue }
@@ -509,6 +583,10 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
                     fingers[id] = nil
                 }
             }
+        }
+        if !moved.isEmpty {
+            emit(gestures.move(moved))
+            moved.removeAll()
         }
         if !contacts.isEmpty { controller.send({ $0.touch(contacts) }, fast: phase == 2) }
     }

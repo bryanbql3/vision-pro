@@ -89,4 +89,40 @@ final class WheelTests: XCTestCase {
         XCTAssertEqual(CreativeApp.blender.redoKeys, [17, 16, 90])
         XCTAssertEqual(CreativeApp.maya.redoKeys, [17, 89])
     }
+
+    func testTheWindowsEditorListsTheSameSeats() throws {
+        struct Seat: Decodable { let label: String; let keys: [UInt16]?; let section: Bool? }
+        struct Page: Decodable { let id: String; let seats: [Seat] }
+        UserDefaults.standard.removeObject(forKey: "language")
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ring-catalog", withExtension: "json"))
+        let catalogue = try JSONDecoder().decode([String: [Page]].self, from: Data(contentsOf: url))
+        for (name, pages) in catalogue {
+            let app = try XCTUnwrap(CreativeApp(rawValue: name))
+            let context = app == .blender ? AppContext(mode: "OBJECT") : nil
+            let menu = try XCTUnwrap(WheelCatalog.menu(app: app, context: context, brushes: []))
+            for page in pages {
+                let items = try XCTUnwrap(menu.pages[page.id], page.id).items
+                XCTAssertEqual(items.map(\.label), page.seats.map(\.label), page.id)
+                XCTAssertEqual(items.map { $0.opens != nil }, page.seats.map { $0.section ?? false }, page.id)
+                for (item, seat) in zip(items, page.seats) {
+                    if let keys = seat.keys { XCTAssertEqual(item.action, .keys([keys]), seat.label) }
+                }
+            }
+        }
+    }
+
+    func testTheNewestRingWinsBetweenThePCAndTheIPad() throws {
+        UserDefaults.standard.removeObject(forKey: "ringDocument")
+        let remote = try XCTUnwrap(RingDocument(message: [
+            "t": "ring.config", "updated": 5,
+            "items": ["maya.object.2": ["label": "Go", "keys": [17, 87]]]]))
+        XCTAssertNil(WheelStore.merge(remote))
+        XCTAssertEqual(WheelStore.document(), remote)
+        XCTAssertEqual(WheelStore.merge(RingDocument()), remote)
+        let menu = try XCTUnwrap(WheelCatalog.menu(app: .maya, context: nil, brushes: []))
+        let page = WheelStore.applied(to: try XCTUnwrap(menu.pages["maya.object"]))
+        XCTAssertEqual(page.items[2].label, "Go")
+        XCTAssertEqual(page.items[2].action, .keys([[17, 87]]))
+        UserDefaults.standard.removeObject(forKey: "ringDocument")
+    }
 }

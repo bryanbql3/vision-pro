@@ -210,6 +210,8 @@ pub(crate) struct State {
     pending_shapes: Vec<CursorShape>,
     app_watch: bool,
     pub(crate) last_app: Option<String>,
+    /// Revision of the action ring the iPad has.
+    last_ring: Option<u64>,
     /// Process of the foreground application, and what its add-on last reported.
     app_pid: Option<u32>,
     last_context: Option<crate::bridge::AppState>,
@@ -243,6 +245,7 @@ impl State {
             pending_shapes: vec![],
             app_watch,
             last_app: None,
+            last_ring: None,
             app_pid: None,
             last_context: None,
             rtt_ms: None,
@@ -659,6 +662,17 @@ pub(crate) fn handle_control(state: &mut State, data: &[u8]) {
             state.last_app = None;
             state.last_context = None;
         }
+        ControlToAgent::RingSave(ring) => {
+            if !state.ctx.control_allowed.load(Ordering::Relaxed) {
+                return;
+            }
+            if ring.updated > crate::ring::load().updated {
+                match crate::ring::save_to(&crate::paths::data_dir(), &ring) {
+                    Ok(()) => state.last_ring = Some(ring.updated),
+                    Err(_) => state.invalid_input += 1,
+                }
+            }
+        }
         ControlToAgent::AppCommand { command, value } => {
             // It changes what the application does: same rule as any other input.
             if !state.ctx.control_allowed.load(Ordering::Relaxed) {
@@ -784,6 +798,15 @@ pub(crate) fn periodic(state: &mut State) {
             state
                 .pending_control
                 .push(json!({ "t": "stats", "stats": stats, "rttMs": state.rtt_ms }).to_string());
+            // Sent when the session opens, then after each edit on the PC.
+            let ring = crate::ring::load();
+            if state.last_ring != Some(ring.updated) {
+                state.last_ring = Some(ring.updated);
+                state.pending_control.push(
+                    json!({ "t": "ring.config", "updated": ring.updated, "items": ring.items })
+                        .to_string(),
+                );
+            }
         }
         (state.ctx.on_change)();
     }
@@ -804,7 +827,9 @@ pub(crate) fn periodic(state: &mut State) {
             .and_then(|pid| crate::bridge::read_state(&crate::bridge::directory(), pid));
         if context != state.last_context {
             let message = match &context {
-                Some(c) => json!({ "t": "app.context", "mode": c.mode, "brush": c.brush, "recent": c.recent }),
+                Some(c) => {
+                    json!({ "t": "app.context", "mode": c.mode, "brush": c.brush, "recent": c.recent })
+                }
                 None => json!({ "t": "app.context" }),
             };
             state.pending_control.push(message.to_string());

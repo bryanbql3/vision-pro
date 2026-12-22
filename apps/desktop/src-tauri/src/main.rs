@@ -137,13 +137,15 @@ async fn allow_usb_link(agent: tauri::State<'_, SharedAgent>, id: String) -> Res
 }
 
 #[tauri::command]
-fn blender_addon_status() -> Result<serde_json::Value, String> {
-    json(vp_agent::bridge::addon_status())
+fn get_ring() -> Result<serde_json::Value, String> {
+    json(vp_agent::ring::load())
 }
 
 #[tauri::command]
-fn set_blender_addon(install: bool) -> Result<serde_json::Value, String> {
-    json(vp_agent::bridge::set_addon(install).map_err(|error| error.to_string())?)
+fn set_ring(
+    items: std::collections::BTreeMap<String, vp_agent::ring::Shortcut>,
+) -> Result<serde_json::Value, String> {
+    json(vp_agent::ring::edit(items).map_err(|error| error.to_string())?)
 }
 
 fn main() {
@@ -212,8 +214,8 @@ fn main() {
             emergency_disconnect,
             unlock_sources,
             allow_usb_link,
-            blender_addon_status,
-            set_blender_addon,
+            get_ring,
+            set_ring,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Vision-Pro");

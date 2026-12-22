@@ -24,8 +24,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.zaalis.visionpro.native
         INFOPLIST_FILE: Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: Vision-Pro
-        CURRENT_PROJECT_VERSION: "4"
-        MARKETING_VERSION: "0.4.0"
+        CURRENT_PROJECT_VERSION: "5"
+        MARKETING_VERSION: "0.5.0"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
   VisionProTests:
@@ -34,6 +34,8 @@ targets:
     sources:
       - Tests
       - path: ../../agent/crates/vp-agent/tests/vectors.json
+        buildPhase: resources
+      - path: ../desktop/src/ring-catalog.json
         buildPhase: resources
     dependencies:
       - target: VisionPro

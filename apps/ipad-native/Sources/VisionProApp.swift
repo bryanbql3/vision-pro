@@ -313,11 +313,18 @@ final class ClientModel: ObservableObject {
             detected = (message["profile"] as? String).flatMap(CreativeApp.init(rawValue:))
         case "app.context":
             appContext = AppContext(message: message)
+        case "ring.config":
+            if let document = RingDocument(message: message), let newer = WheelStore.merge(document) {
+                media?.command(newer.message)
+            }
         case "video.renegotiate":
             restartVideo()
         default: break
         }
     }
+
+    /// An edit made on the iPad goes to the PC at once when a session is open.
+    func sendRing() { media?.command(WheelStore.document().message) }
 
     /// Asks the PC for a new picture (or none) inside the running session.
     func restartVideo() {

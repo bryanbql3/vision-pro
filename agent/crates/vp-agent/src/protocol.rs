@@ -256,4 +256,7 @@ pub enum ControlToAgent {
     /// A choice made in the iPad's wheel, for the add-on of the foreground application.
     #[serde(rename = "app.command")]
     AppCommand { command: String, value: String },
+    /// The action ring as edited on the iPad.
+    #[serde(rename = "ring.save")]
+    RingSave(crate::ring::Ring),
 }

@@ -328,7 +328,7 @@ private struct Preferences: View {
                     Text(localized("Automatique", "Automatic")).tag("auto")
                     ForEach(CreativeApp.allCases.filter { $0 != .other }) { Text($0.title).tag($0.rawValue) }
                 }
-                Button(localized("Réinitialiser la roue", "Reset the wheel")) { WheelStore.reset() }
+                NavigationLink(localized("Anneau d’actions", "Action ring")) { RingSettings() }
                 Toggle(localized("Barre d’outils à droite (gaucher)", "Toolbar on the right (left-handed)"), isOn: $toolbarRight)
                 Picker(localized("Langue", "Language"), selection: $language) {
                     Text("Français").tag("fr")
@@ -390,6 +390,10 @@ private struct SessionView: View {
             .onChange(of: model.detected) { _, value in controller.follow(value, model.appContext) }
             .onChange(of: model.appContext) { _, value in controller.follow(model.detected, value) }
             .onChange(of: profile) { _, _ in controller.follow(model.detected, model.appContext) }
+            .onReceive(NotificationCenter.default.publisher(for: WheelStore.changed)) { _ in
+                model.sendRing()
+                controller.refresh()
+            }
     }
 
     @ViewBuilder private var picture: some View {

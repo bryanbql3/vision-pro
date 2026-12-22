@@ -1,0 +1,726 @@
+{
+ "blender": [
+  {
+   "id": "blender.object",
+   "title": "Objet",
+   "seats": [
+    {
+     "label": "Édition",
+     "section": true
+    },
+    {
+     "label": "Sculpt",
+     "section": true
+    },
+    {
+     "label": "Déplacer",
+     "keys": [
+      71
+     ]
+    },
+    {
+     "label": "Ajouter",
+     "section": true
+    },
+    {
+     "label": "Tourner",
+     "keys": [
+      82
+     ]
+    },
+    {
+     "label": "Supprimer",
+     "keys": [
+      88
+     ]
+    },
+    {
+     "label": "Échelle",
+     "keys": [
+      83
+     ]
+    },
+    {
+     "label": "Objet",
+     "section": true
+    }
+   ]
+  },
+  {
+   "id": "blender.edit",
+   "title": "Édition",
+   "seats": [
+    {
+     "label": "Edge"
+    },
+    {
+     "label": "Face"
+    },
+    {
+     "label": "Déplacer",
+     "keys": [
+      71
+     ]
+    },
+    {
+     "label": "Modéliser",
+     "section": true
+    },
+    {
+     "label": "Tourner",
+     "keys": [
+      82
+     ]
+    },
+    {
+     "label": "Supprimer",
+     "keys": [
+      88
+     ]
+    },
+    {
+     "label": "Échelle",
+     "keys": [
+      83
+     ]
+    },
+    {
+     "label": "Vertex"
+    }
+   ]
+  },
+  {
+   "id": "blender.model",
+   "title": "Modéliser",
+   "seats": [
+    {
+     "label": "Extrude",
+     "keys": [
+      69
+     ]
+    },
+    {
+     "label": "Inset",
+     "keys": [
+      73
+     ]
+    },
+    {
+     "label": "Bevel",
+     "keys": [
+      17,
+      66
+     ]
+    },
+    {
+     "label": "Loop cut",
+     "keys": [
+      17,
+      82
+     ]
+    },
+    {
+     "label": "Knife",
+     "keys": [
+      75
+     ]
+    },
+    {
+     "label": "Merge",
+     "keys": [
+      77
+     ]
+    },
+    {
+     "label": "Fill",
+     "keys": [
+      70
+     ]
+    },
+    {
+     "label": "Tout",
+     "keys": [
+      65
+     ]
+    }
+   ]
+  },
+  {
+   "id": "blender.tools",
+   "title": "Objet",
+   "seats": [
+    {
+     "label": "Dupliquer",
+     "keys": [
+      16,
+      68
+     ]
+    },
+    {
+     "label": "Cadrer",
+     "keys": [
+      110
+     ]
+    },
+    {
+     "label": "Joindre",
+     "keys": [
+      17,
+      74
+     ]
+    },
+    {
+     "label": "Appliquer",
+     "keys": [
+      17,
+      65
+     ]
+    },
+    {
+     "label": "Masquer",
+     "keys": [
+      72
+     ]
+    },
+    {
+     "label": "Afficher",
+     "keys": [
+      18,
+      72
+     ]
+    }
+   ]
+  },
+  {
+   "id": "blender.add",
+   "title": "Ajouter",
+   "seats": [
+    {
+     "label": "Cube"
+    },
+    {
+     "label": "Sphère"
+    },
+    {
+     "label": "Ico"
+    },
+    {
+     "label": "Cylindre"
+    },
+    {
+     "label": "Plan"
+    },
+    {
+     "label": "Cône"
+    },
+    {
+     "label": "Torus"
+    },
+    {
+     "label": "Vide"
+    }
+   ]
+  }
+ ],
+ "maya": [
+  {
+   "id": "maya.object",
+   "title": "Objet",
+   "seats": [
+    {
+     "label": "Composants",
+     "section": true
+    },
+    {
+     "label": "Affichage",
+     "section": true
+    },
+    {
+     "label": "Déplacer",
+     "keys": [
+      87
+     ]
+    },
+    {
+     "label": "Objet",
+     "section": true
+    },
+    {
+     "label": "Tourner",
+     "keys": [
+      69
+     ]
+    },
+    {
+     "label": "Supprimer",
+     "keys": [
+      46
+     ]
+    },
+    {
+     "label": "Échelle",
+     "keys": [
+      82
+     ]
+    },
+    {
+     "label": "Sélection",
+     "keys": [
+      81
+     ]
+    }
+   ]
+  },
+  {
+   "id": "maya.components",
+   "title": "Composants",
+   "seats": [
+    {
+     "label": "Edge",
+     "keys": [
+      121
+     ]
+    },
+    {
+     "label": "Face",
+     "keys": [
+      122
+     ]
+    },
+    {
+     "label": "Déplacer",
+     "keys": [
+      87
+     ]
+    },
+    {
+     "label": "Modéliser",
+     "section": true
+    },
+    {
+     "label": "Tourner",
+     "keys": [
+      69
+     ]
+    },
+    {
+     "label": "Supprimer",
+     "keys": [
+      46
+     ]
+    },
+    {
+     "label": "Échelle",
+     "keys": [
+      82
+     ]
+    },
+    {
+     "label": "Vertex",
+     "keys": [
+      120
+     ]
+    }
+   ]
+  },
+  {
+   "id": "maya.model",
+   "title": "Modéliser",
+   "seats": [
+    {
+     "label": "Extrude",
+     "keys": [
+      17,
+      69
+     ]
+    },
+    {
+     "label": "Bevel",
+     "keys": [
+      17,
+      66
+     ]
+    },
+    {
+     "label": "Répéter",
+     "keys": [
+      71
+     ]
+    },
+    {
+     "label": "Multi",
+     "keys": [
+      118
+     ]
+    }
+   ]
+  },
+  {
+   "id": "maya.tools",
+   "title": "Objet",
+   "seats": [
+    {
+     "label": "Dupliquer",
+     "keys": [
+      17,
+      68
+     ]
+    },
+    {
+     "label": "Grouper",
+     "keys": [
+      17,
+      71
+     ]
+    },
+    {
+     "label": "Parenter",
+     "keys": [
+      80
+     ]
+    },
+    {
+     "label": "Détacher",
+     "keys": [
+      16,
+      80
+     ]
+    },
+    {
+     "label": "Répéter",
+     "keys": [
+      71
+     ]
+    },
+    {
+     "label": "Masquer",
+     "keys": [
+      17,
+      72
+     ]
+    }
+   ]
+  },
+  {
+   "id": "maya.display",
+   "title": "Affichage",
+   "seats": [
+    {
+     "label": "Cadrer",
+     "keys": [
+      70
+     ]
+    },
+    {
+     "label": "Filaire",
+     "keys": [
+      52
+     ]
+    },
+    {
+     "label": "Ombré",
+     "keys": [
+      53
+     ]
+    },
+    {
+     "label": "Textures",
+     "keys": [
+      54
+     ]
+    },
+    {
+     "label": "Lumières",
+     "keys": [
+      55
+     ]
+    },
+    {
+     "label": "Smooth",
+     "keys": [
+      51
+     ]
+    },
+    {
+     "label": "Cage",
+     "keys": [
+      49
+     ]
+    },
+    {
+     "label": "Tout",
+     "keys": [
+      65
+     ]
+    }
+   ]
+  }
+ ],
+ "zbrush": [
+  {
+   "id": "zbrush.root",
+   "title": "ZBrush",
+   "seats": [
+    {
+     "label": "Brosses",
+     "section": true
+    },
+    {
+     "label": "Géométrie",
+     "section": true
+    },
+    {
+     "label": "Déplacer",
+     "keys": [
+      87
+     ]
+    },
+    {
+     "label": "Masque",
+     "section": true
+    },
+    {
+     "label": "Tourner",
+     "keys": [
+      82
+     ]
+    },
+    {
+     "label": "Symétrie",
+     "keys": [
+      88
+     ]
+    },
+    {
+     "label": "Échelle",
+     "keys": [
+      69
+     ]
+    },
+    {
+     "label": "Vue",
+     "section": true
+    }
+   ]
+  },
+  {
+   "id": "zbrush.brushes",
+   "title": "Brosses",
+   "seats": [
+    {
+     "label": "Standard"
+    },
+    {
+     "label": "ClayBuildup"
+    },
+    {
+     "label": "Move"
+    },
+    {
+     "label": "DamStandard"
+    },
+    {
+     "label": "hPolish"
+    },
+    {
+     "label": "TrimDynamic"
+    },
+    {
+     "label": "Inflate"
+    },
+    {
+     "label": "SnakeHook"
+    }
+   ]
+  },
+  {
+   "id": "zbrush.geometry",
+   "title": "Géométrie",
+   "seats": [
+    {
+     "label": "Diviser",
+     "keys": [
+      17,
+      68
+     ]
+    },
+    {
+     "label": "Niveau +",
+     "keys": [
+      68
+     ]
+    },
+    {
+     "label": "Niveau −",
+     "keys": [
+      16,
+      68
+     ]
+    },
+    {
+     "label": "Draw",
+     "keys": [
+      81
+     ]
+    }
+   ]
+  },
+  {
+   "id": "zbrush.mask",
+   "title": "Masque",
+   "seats": [
+    {
+     "label": "Effacer",
+     "keys": [
+      17,
+      16,
+      65
+     ]
+    },
+    {
+     "label": "Inverser",
+     "keys": [
+      17,
+      73
+     ]
+    }
+   ]
+  },
+  {
+   "id": "zbrush.view",
+   "title": "Vue",
+   "seats": [
+    {
+     "label": "Cadrer",
+     "keys": [
+      70
+     ]
+    },
+    {
+     "label": "PolyFrame",
+     "keys": [
+      16,
+      70
+     ]
+    },
+    {
+     "label": "Persp",
+     "keys": [
+      80
+     ]
+    },
+    {
+     "label": "Solo",
+     "keys": [
+      17,
+      16,
+      83
+     ]
+    },
+    {
+     "label": "Sol",
+     "keys": [
+      16,
+      80
+     ]
+    }
+   ]
+  }
+ ],
+ "photoshop": [
+  {
+   "id": "photoshop.root",
+   "title": "Photoshop",
+   "seats": [
+    {
+     "label": "Pinceau",
+     "keys": [
+      66
+     ]
+    },
+    {
+     "label": "Gomme",
+     "keys": [
+      69
+     ]
+    },
+    {
+     "label": "Déplacer",
+     "keys": [
+      86
+     ]
+    },
+    {
+     "label": "Sélection",
+     "section": true
+    },
+    {
+     "label": "Transformer",
+     "keys": [
+      17,
+      84
+     ]
+    },
+    {
+     "label": "Supprimer",
+     "keys": [
+      46
+     ]
+    },
+    {
+     "label": "Pipette",
+     "keys": [
+      73
+     ]
+    },
+    {
+     "label": "Ajuster",
+     "keys": [
+      17,
+      48
+     ]
+    }
+   ]
+  },
+  {
+   "id": "photoshop.select",
+   "title": "Sélection",
+   "seats": [
+    {
+     "label": "Lasso",
+     "keys": [
+      76
+     ]
+    },
+    {
+     "label": "Rectangle",
+     "keys": [
+      77
+     ]
+    },
+    {
+     "label": "Tout",
+     "keys": [
+      17,
+      65
+     ]
+    },
+    {
+     "label": "Désélect.",
+     "keys": [
+      17,
+      68
+     ]
+    },
+    {
+     "label": "Inverser",
+     "keys": [
+      17,
+      16,
+      73
+     ]
+    }
+   ]
+  }
+ ]
+}

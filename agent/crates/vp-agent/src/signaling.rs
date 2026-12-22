@@ -11,9 +11,7 @@ use crate::crypto::{self, EncryptedFrame, Role, SecureChannel};
 use crate::events::{AgentEvent, PairingRequestInfo};
 use crate::media::cable::{CableOut, IN_ACK, IN_INPUT};
 use crate::media::{CableRequest, MediaContext, MediaHandle, MediaRequest};
-use crate::protocol::{
-    CableOffer, ClientInit, ClientProve, DeviceRotate, PairRequest, RtcOffer,
-};
+use crate::protocol::{CableOffer, ClientInit, ClientProve, DeviceRotate, PairRequest, RtcOffer};
 use crate::security::Severity;
 use crate::session::{EndReason, Link, SessionCommand, SessionInfo};
 use crate::store::{DeviceStatus, Permission};
@@ -166,7 +164,12 @@ async fn send_cable<T: SignalTransport>(
         }
         CableOut::Control(message) => {
             let message: Value = serde_json::from_str(&message).map_err(|_| Abort::Closed)?;
-            send_secure(transport, channel, json!({ "t": "cable.control", "m": message })).await
+            send_secure(
+                transport,
+                channel,
+                json!({ "t": "cable.control", "m": message }),
+            )
+            .await
         }
     }
 }

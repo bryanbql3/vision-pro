@@ -27,7 +27,6 @@ export interface AgentStatus {
 export interface Device { id: string; name: string; kind: string; pairedAt: number; lastSeenAt?: number; lastIp?: string; status: 'trusted' | 'untrusted' | 'revoked'; permission: 'control' | 'view'; pairingMethod: string; online: boolean; fingerprintDisplay: string; }
 export interface ConnectInfo { url: string; qrSvg: string; code: string; expiresAt: number; computerName: string; fingerprint: string; setupUrl?: string; setupQrSvg?: string; authorityFingerprint: string; }
 export interface AuditEntry { ts: number; severity: 'info' | 'notice' | 'warning' | 'critical'; kind: string; message: string; ip?: string; deviceName?: string; }
-export interface BlenderAddon { versions: string[]; installed: string[]; }
 export interface Settings {
   schema: number; computerName: string;
   network: { mode: 'local-only' | 'remote-access'; httpsPort: number; advertiseMdns: boolean; allowNearbyPairing: boolean; relayUrl?: string | null; relayToken?: string | null; stunServers: string[]; usbDirect: boolean };
@@ -46,15 +45,17 @@ const demoSettings: Settings = {
   input: { allowKeyboard: true, allowMouse: true, allowPen: true, allowTouch: true, penMode: 'windows-ink', detectActiveApp: true }, display: { preventSleep: true, sendVideo: true },
   advanced: { developerLoopback: false, verboseLogging: false, startServiceOnLaunch: true, launchAtLogin: false },
 };
-let demoStatus: AgentStatus = { running: true, computerName: demoSettings.computerName, agentId: 'desktop-preview', fingerprint: '78ED 88B6 50AB 3F4C', hostname: 'vp-preview.local', port: 47800, addresses: ['https://vp-preview.local:47800'], networkMode: 'local-only', relay: { state: 'disabled', udp: false }, sessions: [], connectWindowOpen: false, caps: { encoders: [{ codec: 'h264', hardware: true, name: 'NVIDIA H.264 Encoder' }, { codec: 'hevc', hardware: true, name: 'NVIDIA HEVC Encoder' }, { codec: 'av1', hardware: true, name: 'NVIDIA AV1 Encoder' }], displays: [{ id: 'display-1', name: 'Main Display', width: 2560, height: 1440, refreshHz: 144, primary: true }], activeDisplayId: 'display-1', pen: true, touch: true, maxFps: 120 }, lockedSources: 0, storeIntegrityWarning: false, version: '0.4.0',
+let demoStatus: AgentStatus = { running: true, computerName: demoSettings.computerName, agentId: 'desktop-preview', fingerprint: '78ED 88B6 50AB 3F4C', hostname: 'vp-preview.local', port: 47800, addresses: ['https://vp-preview.local:47800'], networkMode: 'local-only', relay: { state: 'disabled', udp: false }, sessions: [], connectWindowOpen: false, caps: { encoders: [{ codec: 'h264', hardware: true, name: 'NVIDIA H.264 Encoder' }, { codec: 'hevc', hardware: true, name: 'NVIDIA HEVC Encoder' }, { codec: 'av1', hardware: true, name: 'NVIDIA AV1 Encoder' }], displays: [{ id: 'display-1', name: 'Main Display', width: 2560, height: 1440, refreshHz: 144, primary: true }], activeDisplayId: 'display-1', pen: true, touch: true, maxFps: 120 }, lockedSources: 0, storeIntegrityWarning: false, version: '0.5.0',
   cable: { service: true, devices: 1, ready: 1 },
   usb: { enabled: true, devices: [], links: [] } };
 
-let demoAddon: BlenderAddon = { versions: ['5.3'], installed: [] };
+
+export interface Ring { updated: number; items: Record<string, { label: string; keys: number[] }> }
+let demoRing: Ring = { updated: 0, items: {} };
 
 export const api = {
-  blenderAddon: () => isTauri ? invoke<BlenderAddon>('blender_addon_status') : Promise.resolve(demoAddon),
-  setBlenderAddon: async (install: boolean) => isTauri ? invoke<BlenderAddon>('set_blender_addon', { install }) : (demoAddon = { ...demoAddon, installed: install ? demoAddon.versions : [] }),
+  ring: () => isTauri ? invoke<Ring>('get_ring') : Promise.resolve(demoRing),
+  setRing: async (items: Ring['items']) => isTauri ? invoke<Ring>('set_ring', { items }) : (demoRing = { updated: Date.now(), items }),
   status: () => isTauri ? invoke<AgentStatus>('get_status') : Promise.resolve({ ...demoStatus }),
   settings: () => isTauri ? invoke<Settings>('get_settings') : Promise.resolve(structuredClone(demoSettings)),
   devices: () => isTauri ? invoke<Device[]>('get_devices') : Promise.resolve([]),

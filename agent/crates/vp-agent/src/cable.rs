@@ -304,7 +304,10 @@ async fn connect(service: SocketAddr, device: u32, port: u16) -> anyhow::Result<
     )
     .await?;
     let status = reply.get("Number").and_then(|v| v.as_unsigned_integer());
-    anyhow::ensure!(status == Some(0), "device refused the connection ({status:?})");
+    anyhow::ensure!(
+        status == Some(0),
+        "device refused the connection ({status:?})"
+    );
     Ok(stream)
 }
 
