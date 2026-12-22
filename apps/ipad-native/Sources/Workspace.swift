@@ -326,7 +326,7 @@ private struct Preferences: View {
                 }
                 Picker(localized("Application", "Application"), selection: $profile) {
                     Text(localized("Automatique", "Automatic")).tag("auto")
-                    ForEach(CreativeApp.allCases) { Text($0.title).tag($0.rawValue) }
+                    ForEach(CreativeApp.allCases.filter { $0 != .other }) { Text($0.title).tag($0.rawValue) }
                 }
                 Button(localized("Réinitialiser la roue", "Reset the wheel")) { WheelStore.reset() }
                 Toggle(localized("Barre d’outils à droite (gaucher)", "Toolbar on the right (left-handed)"), isOn: $toolbarRight)
@@ -411,7 +411,7 @@ private struct SessionView: View {
             Image(systemName: session.cable == nil ? "wifi" : "cable.connector")
             Text(session.cable == nil ? "Wi‑Fi" : localized("Câble USB", "USB cable"))
             if controller.app != .other {
-                Text(controller.app.title).foregroundStyle(.secondary)
+                Text(controller.app.title).foregroundStyle(controller.app.tint)
             }
             if let latency = model.latency { Text("\(latency) ms").monospacedDigit().foregroundStyle(.secondary) }
         }
@@ -430,6 +430,8 @@ private struct SessionView: View {
             }
             if shown {
                 key("circle.grid.cross", localized("Roue", "Wheel")) { controller.openWheel(at: nil) }
+                    .disabled(controller.app == .other)
+                    .opacity(controller.app == .other ? 0.35 : 1)
                 key("arrow.uturn.backward", localized("Annuler", "Undo")) { controller.combo(controller.app.undoKeys) }
                 key("arrow.uturn.forward", localized("Rétablir", "Redo")) { controller.combo(controller.app.redoKeys) }
                 latch("shift", "Shift", 16)

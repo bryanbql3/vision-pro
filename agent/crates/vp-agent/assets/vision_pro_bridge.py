@@ -25,6 +25,15 @@ PAINT = {
     "PAINT_TEXTURE": ("image_paint", "mesh_texture"),
 }
 RECENT_LIMIT = 8
+PRIMITIVES = {
+    "CUBE": "primitive_cube_add",
+    "UV_SPHERE": "primitive_uv_sphere_add",
+    "ICO_SPHERE": "primitive_ico_sphere_add",
+    "CYLINDER": "primitive_cylinder_add",
+    "PLANE": "primitive_plane_add",
+    "CONE": "primitive_cone_add",
+    "TORUS": "primitive_torus_add",
+}
 
 _recent = {}  # mode -> brush names, newest first
 _references = {}  # (mode, name) -> arguments of brush.asset_activate
@@ -110,6 +119,15 @@ def apply(command, value):
             bpy.ops.object.mode_set(mode=value)
         elif command == "select" and bpy.context.mode == "EDIT_MESH":
             bpy.ops.mesh.select_mode(type=value)
+        elif command == "add" and bpy.context.mode in ("OBJECT", "EDIT_MESH"):
+            if value in PRIMITIVES:
+                getattr(bpy.ops.mesh, PRIMITIVES[value])()
+            elif value == "EMPTY" and bpy.context.mode == "OBJECT":
+                bpy.ops.object.empty_add()
+            else:
+                return
+            # Without its own undo step the addition could not be undone on its own.
+            bpy.ops.ed.undo_push(message="Vision-Pro: add")
 
 
 def receive():

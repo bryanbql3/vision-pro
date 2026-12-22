@@ -49,10 +49,13 @@ Le modèle de l’Apple Pencil n’est pas communiqué par iPadOS : l’app le d
 
 Vérifier sur matériel le câble et le débit, le premier jumelage et la reconnexion, les certificats réels, la découverte Bonjour, le scan, la vidéo Metal, HEVC et AV1, les périphériques, la pression et l’inclinaison du Pencil. Les raccourcis interceptés par iOS peuvent ne pas être transmis. La saisie clavier suit les codes physiques HID. Le curseur distant utilise une forme unique. Aucun relais Internet, serveur TURN ni gestion graphique de rotation de clé n’est fourni.
 
-## Tool wheel and application presets
+## Action ring
 
-- The wheel opens with an Apple Pencil Pro squeeze, the toolbar button, or a double tap if chosen in
-  the settings. Long-press a seat to replace its shortcut.
-- The PC reports the application in front (Blender, Maya, ZBrush, Photoshop) and the wheel follows.
-- Blender modes and brushes need the add-on installed from Windows: Input → Blender module.
+- Opens with an Apple Pencil Pro squeeze, the toolbar button, or a double tap if chosen in the
+  settings, only while Blender, Maya, ZBrush or Photoshop is in front on the PC. It takes the
+  application's colour and closes when the PC leaves it.
+- Slide towards a seat or tap it. Resting on a section opens it, resting on the centre goes back
+  (Blender and Maya also leave edit/component mode). Hold a tool to replace its shortcut.
+- Blender modes, brushes and primitives need the add-on installed from Windows:
+  Input → Blender module.
 - "No picture" turns the iPad into a drawing tablet (also available in Windows: Display).

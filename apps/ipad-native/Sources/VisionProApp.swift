@@ -309,8 +309,8 @@ final class ClientModel: ObservableObject {
                 pictureless = Signaling.pictureless(message)
             }
         case "app.active":
-            // Another window (the desktop, a browser) keeps the last creative application.
-            if let app = (message["profile"] as? String).flatMap(CreativeApp.init(rawValue:)) { detected = app }
+            // Any other window (desktop, browser) has no ring.
+            detected = (message["profile"] as? String).flatMap(CreativeApp.init(rawValue:))
         case "app.context":
             appContext = AppContext(message: message)
         case "video.renegotiate":

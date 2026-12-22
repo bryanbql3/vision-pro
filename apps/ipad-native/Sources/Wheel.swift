@@ -15,6 +15,17 @@ enum CreativeApp: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The application's own colour, behind the white icons of the ring.
+    var tint: Color {
+        switch self {
+        case .blender: return Color(red: 0.91, green: 0.49, blue: 0.05)
+        case .maya: return Color(red: 0.05, green: 0.55, blue: 0.64)
+        case .zbrush: return Color(red: 0.50, green: 0.29, blue: 0.16)
+        case .photoshop: return Color(red: 0.11, green: 0.42, blue: 0.78)
+        case .other: return Color(white: 0.3)
+        }
+    }
+
     /// `choice` is the setting ("auto" or a forced application), `detected` what the PC reports.
     static func current(choice: String, detected: CreativeApp?) -> CreativeApp {
         CreativeApp(rawValue: choice) ?? detected ?? .other
@@ -61,24 +72,42 @@ enum WheelAction: Codable, Equatable {
     case keys([[UInt16]])
     /// Handled by the add-on inside the application.
     case command(String, String)
-    case undo, redo, eraser
+    case undo, redo, eraser, nothing
 }
 
 struct WheelItem: Codable, Equatable {
     var label: String
-    var symbol: String?
+    var symbol: String
     var action: WheelAction
+    /// Section this seat leads to; `action` then runs on the way in.
+    var opens: String? = nil
 
-    static func key(_ label: String, _ keys: [UInt16], _ symbol: String? = nil) -> WheelItem {
+    static func key(_ label: String, _ symbol: String, _ keys: [UInt16]) -> WheelItem {
         WheelItem(label: label, symbol: symbol, action: .keys([keys]))
     }
 
-    static func typed(_ label: String, _ letters: String) -> WheelItem {
-        WheelItem(label: label, symbol: nil, action: .keys(letters.utf8.map { [UInt16($0)] }))
+    static func typed(_ label: String, _ symbol: String, _ letters: String) -> WheelItem {
+        WheelItem(label: label, symbol: symbol, action: .keys(letters.utf8.map { [UInt16($0)] }))
+    }
+
+    static func menu(_ label: String, _ symbol: String, _ page: String,
+                     _ action: WheelAction = .nothing) -> WheelItem {
+        WheelItem(label: label, symbol: symbol, action: action, opens: page)
+    }
+
+    static func command(_ label: String, _ symbol: String, _ command: String, _ value: String) -> WheelItem {
+        WheelItem(label: label, symbol: symbol, action: .command(command, value))
     }
 
     static func brush(_ name: String) -> WheelItem {
-        WheelItem(label: name, symbol: nil, action: .command("brush", name))
+        let symbol: String
+        switch name {
+        case "Smooth": symbol = "drop"
+        case "Grab", "Snake Hook": symbol = "hand.raised"
+        case "Mask": symbol = "theatermasks"
+        default: symbol = "paintbrush.pointed"
+        }
+        return command(name, symbol, "brush", name)
     }
 }
 
@@ -86,6 +115,19 @@ struct WheelPage: Equatable {
     let id: String
     let title: String
     let items: [WheelItem]
+    /// Runs when going back from this section, e.g. leaving Edit mode.
+    var leave: WheelAction = .nothing
+}
+
+/// The sections of one application, and where the ring opens in the current context.
+struct WheelMenu: Equatable {
+    let pages: [String: WheelPage]
+    let start: [String]
+
+    init(_ pages: [WheelPage], start: [String]) {
+        self.pages = Dictionary(uniqueKeysWithValues: pages.map { ($0.id, $0) })
+        self.start = start
+    }
 }
 
 /// Recently used brushes keep their place on the wheel: a new one takes the seat of the least
@@ -106,139 +148,231 @@ enum BrushSlots {
     }
 }
 
+/// Roots share the same seats everywhere, so the hand learns them once: sections at the top,
+/// move on the right, rotate at the bottom, scale on the left, delete between the last two.
 enum WheelCatalog {
     static let sculptBrushes = ["Draw", "Clay Strips", "Smooth", "Grab", "Inflate/Deflate",
                                 "Crease Polish", "Flatten/Contrast", "Mask"]
 
-    /// The pages of the wheel, the most useful one for the current mode first.
-    static func pages(app: CreativeApp, context: AppContext?, brushes: [String]) -> [WheelPage] {
+    /// No ring outside the supported applications.
+    static func menu(app: CreativeApp, context: AppContext?, brushes: [String]) -> WheelMenu? {
         switch app {
         case .blender: return blender(context, brushes)
-        case .maya: return [mayaComponents, mayaTools]
-        case .zbrush: return [zbrushBrushes, zbrushTools]
-        case .photoshop: return [photoshop, general]
-        case .other: return [general]
+        case .maya: return maya
+        case .zbrush: return zbrush
+        case .photoshop: return photoshop
+        case .other: return nil
         }
     }
 
-    private static func blender(_ context: AppContext?, _ brushes: [String]) -> [WheelPage] {
-        // With the add-on the PC switches by itself; without it the keys do the same job.
+    private static func transform(move: [UInt16], rotate: [UInt16], scale: [UInt16]) -> [WheelItem] {
+        [.key(localized("Déplacer", "Move"), "arrow.up.and.down.and.arrow.left.and.right", move),
+         .key(localized("Tourner", "Rotate"), "arrow.triangle.2.circlepath", rotate),
+         .key(localized("Échelle", "Scale"), "arrow.up.left.and.arrow.down.right", scale)]
+    }
+
+    private static func delete(_ keys: [UInt16]) -> WheelItem {
+        .key(localized("Supprimer", "Delete"), "trash", keys)
+    }
+
+    // MARK: Blender
+
+    private static func blender(_ context: AppContext?, _ brushes: [String]) -> WheelMenu {
+        // With the add-on the PC switches mode by itself; without it the keys do the same job.
         let linked = context != nil
-        func mode(_ label: String, _ value: String, _ symbol: String) -> WheelItem {
-            linked ? WheelItem(label: label, symbol: symbol, action: .command("mode", value))
-                   : .key(label, [9], symbol)
+        func mode(_ value: String) -> WheelAction {
+            linked ? .command("mode", value) : .keys([[9]])
         }
-        func select(_ label: String, _ value: String, _ key: UInt16, _ symbol: String) -> WheelItem {
-            linked ? WheelItem(label: label, symbol: symbol, action: .command("select", value))
-                   : .key(label, [key], symbol)
+        func select(_ label: String, _ symbol: String, _ value: String, _ key: UInt16) -> WheelItem {
+            linked ? .command(label, symbol, "select", value) : .key(label, symbol, [key])
         }
+        let t = transform(move: [71], rotate: [82], scale: [83])
+        let frame = WheelItem.key(localized("Cadrer", "Frame"), "viewfinder", [110])
+
         let object = WheelPage(id: "blender.object", title: localized("Objet", "Object"), items: [
-            mode(localized("Édition", "Edit"), "EDIT", "point.3.connected.trianglepath.dotted"),
-            .key(localized("Déplacer", "Move"), [71], "arrow.up.and.down.and.arrow.left.and.right"),
-            .key(localized("Tourner", "Rotate"), [82], "arrow.triangle.2.circlepath"),
-            .key(localized("Échelle", "Scale"), [83], "arrow.up.left.and.arrow.down.right"),
-            .key(localized("Cadrer", "Frame"), [110], "viewfinder"),
-            .key(localized("Dupliquer", "Duplicate"), [16, 68], "plus.square.on.square"),
-            .key(localized("Supprimer", "Delete"), [88], "trash"),
-            linked ? mode("Sculpt", "SCULPT", "hand.draw") : .key(localized("Ajouter", "Add"), [16, 65], "plus")
+            .menu(localized("Édition", "Edit"), "point.3.connected.trianglepath.dotted", "blender.edit", mode("EDIT")),
+            linked ? .menu("Sculpt", "hand.draw", "blender.sculpt", mode("SCULPT"))
+                   : .menu(localized("Vue", "View"), "eye", "blender.view"),
+            t[0],
+            linked ? .menu(localized("Ajouter", "Add"), "plus", "blender.add")
+                   : .key(localized("Ajouter", "Add"), "plus", [16, 65]),
+            t[1], delete([88]), t[2],
+            .menu(localized("Objet", "Object"), "cube", "blender.tools")
         ])
         let edit = WheelPage(id: "blender.edit", title: localized("Édition", "Edit"), items: [
-            select("Vertex", "VERT", 49, "smallcircle.filled.circle"),
-            select("Edge", "EDGE", 50, "line.diagonal"),
-            select("Face", "FACE", 51, "square.fill"),
-            .key("Extrude", [69], "arrow.up.square"),
-            .key("Inset", [73], "square.inset.filled"),
-            .key("Bevel", [17, 66], "app"),
-            .key("Loop cut", [17, 82], "square.split.1x2"),
-            mode(localized("Objet", "Object"), "OBJECT", "cube")
+            select("Edge", "line.diagonal", "EDGE", 50),
+            select("Face", "square.fill", "FACE", 51),
+            t[0],
+            .menu(localized("Modéliser", "Model"), "hammer", "blender.model"),
+            t[1], delete([88]), t[2],
+            select("Vertex", "smallcircle.filled.circle", "VERT", 49)
+        ], leave: mode("OBJECT"))
+        let model = WheelPage(id: "blender.model", title: localized("Modéliser", "Model"), items: [
+            .key("Extrude", "arrow.up.square", [69]),
+            .key("Inset", "square.inset.filled", [73]),
+            .key("Bevel", "app", [17, 66]),
+            .key("Loop cut", "square.split.1x2", [17, 82]),
+            .key("Knife", "scissors", [75]),
+            .key("Merge", "arrow.triangle.merge", [77]),
+            .key("Fill", "square.dashed", [70]),
+            .key(localized("Tout", "All"), "square.grid.3x3", [65])
         ])
-        let names = brushes.isEmpty ? sculptBrushes : brushes
-        let paint = WheelPage(id: "blender.brushes.\(context?.mode ?? "SCULPT")",
-                              title: localized("Brosses", "Brushes"), items: names.map(WheelItem.brush))
-        guard let context else {
-            // Without the add-on brushes cannot be chosen by name: only the two working pages.
-            return [object, edit]
+        let tools = WheelPage(id: "blender.tools", title: localized("Objet", "Object"), items: [
+            .key(localized("Dupliquer", "Duplicate"), "plus.square.on.square", [16, 68]),
+            frame,
+            .key(localized("Joindre", "Join"), "link", [17, 74]),
+            .key(localized("Appliquer", "Apply"), "checkmark", [17, 65]),
+            .key(localized("Masquer", "Hide"), "eye.slash", [72]),
+            .key(localized("Afficher", "Show"), "eye", [18, 72])
+        ])
+        let view = WheelPage(id: "blender.view", title: localized("Vue", "View"), items: [
+            frame,
+            .key(localized("Face", "Front"), "square", [97]),
+            .key(localized("Droite", "Right"), "square.righthalf.filled", [99]),
+            .key(localized("Dessus", "Top"), "square.tophalf.filled", [103]),
+            .key(localized("Caméra", "Camera"), "camera", [96]),
+            .key("Persp", "cube.transparent", [101])
+        ])
+        func add(_ label: String, _ symbol: String, _ value: String) -> WheelItem {
+            .command(label, symbol, "add", value)
         }
-        switch context.mode {
-        case "EDIT_MESH": return [edit, object]
-        case "SCULPT": return [paint, object]
-        case let other where other.hasPrefix("PAINT"):
-            return brushes.isEmpty ? [object] : [paint, object]
-        default: return [object, edit]
-        }
+        let primitives = WheelPage(id: "blender.add", title: localized("Ajouter", "Add"), items: [
+            add("Cube", "cube", "CUBE"),
+            add(localized("Sphère", "Sphere"), "globe", "UV_SPHERE"),
+            add("Ico", "hexagon", "ICO_SPHERE"),
+            add(localized("Cylindre", "Cylinder"), "cylinder", "CYLINDER"),
+            add(localized("Plan", "Plane"), "square", "PLANE"),
+            add(localized("Cône", "Cone"), "cone", "CONE"),
+            add("Torus", "torus", "TORUS"),
+            add(localized("Vide", "Empty"), "move.3d", "EMPTY")
+        ])
+
+        let current = context?.mode ?? "OBJECT"
+        let painting = current == "SCULPT" || current.hasPrefix("PAINT")
+        // Brush names belong to the mode they were used in.
+        let sculpting = current == "SCULPT" && !brushes.isEmpty ? brushes : sculptBrushes
+        let sculpt = WheelPage(id: "blender.sculpt", title: "Sculpt",
+                               items: sculpting.map(WheelItem.brush), leave: mode("OBJECT"))
+        let paint = WheelPage(id: "blender.paint", title: localized("Brosses", "Brushes"),
+                              items: (painting && current != "SCULPT" ? brushes : []).map(WheelItem.brush),
+                              leave: mode("OBJECT"))
+        var path = ["blender.object"]
+        if current == "EDIT_MESH" { path.append("blender.edit") }
+        if current == "SCULPT" { path.append("blender.sculpt") }
+        if current.hasPrefix("PAINT"), !paint.items.isEmpty { path.append("blender.paint") }
+        return WheelMenu([object, edit, model, tools, view, primitives, sculpt, paint], start: path)
     }
 
-    private static var mayaComponents: WheelPage {
-        WheelPage(id: "maya.components", title: localized("Composants", "Components"), items: [
-            .key(localized("Objet", "Object"), [119], "cube"),
-            .key("Vertex", [120], "smallcircle.filled.circle"),
-            .key("Edge", [121], "line.diagonal"),
-            .key("Face", [122], "square.fill"),
-            .key("Extrude", [17, 69], "arrow.up.square"),
-            .key("Smooth", [51], "circle"),
-            .key("Cage", [49], "square.grid.3x3"),
-            .key(localized("Cadrer", "Frame"), [70], "viewfinder")
+    // MARK: Maya
+
+    private static var maya: WheelMenu {
+        let t = transform(move: [87], rotate: [69], scale: [82])
+        let components = WheelItem.menu(localized("Composants", "Components"), "point.3.connected.trianglepath.dotted",
+                                        "maya.components", .keys([[120]]))
+        let object = WheelPage(id: "maya.object", title: localized("Objet", "Object"), items: [
+            components,
+            .menu(localized("Affichage", "Display"), "eye", "maya.display"),
+            t[0],
+            .menu(localized("Objet", "Object"), "cube", "maya.tools"),
+            t[1], delete([46]), t[2],
+            .key(localized("Sélection", "Select"), "cursorarrow", [81])
         ])
+        let parts = WheelPage(id: "maya.components", title: localized("Composants", "Components"), items: [
+            .key("Edge", "line.diagonal", [121]),
+            .key("Face", "square.fill", [122]),
+            t[0],
+            .menu(localized("Modéliser", "Model"), "hammer", "maya.model"),
+            t[1], delete([46]), t[2],
+            .key("Vertex", "smallcircle.filled.circle", [120])
+        ], leave: .keys([[119]]))
+        let model = WheelPage(id: "maya.model", title: localized("Modéliser", "Model"), items: [
+            .key("Extrude", "arrow.up.square", [17, 69]),
+            .key("Bevel", "app", [17, 66]),
+            .key(localized("Répéter", "Repeat"), "repeat", [71]),
+            .key("Multi", "square.grid.3x3", [118])
+        ])
+        let tools = WheelPage(id: "maya.tools", title: localized("Objet", "Object"), items: [
+            .key(localized("Dupliquer", "Duplicate"), "plus.square.on.square", [17, 68]),
+            .key(localized("Grouper", "Group"), "square.stack", [17, 71]),
+            .key(localized("Parenter", "Parent"), "link", [80]),
+            .key(localized("Détacher", "Unparent"), "scissors", [16, 80]),
+            .key(localized("Répéter", "Repeat"), "repeat", [71]),
+            .key(localized("Masquer", "Hide"), "eye.slash", [17, 72])
+        ])
+        let display = WheelPage(id: "maya.display", title: localized("Affichage", "Display"), items: [
+            .key(localized("Cadrer", "Frame"), "viewfinder", [70]),
+            .key(localized("Filaire", "Wireframe"), "cube.transparent", [52]),
+            .key(localized("Ombré", "Shaded"), "cube.fill", [53]),
+            .key("Textures", "checkerboard.rectangle", [54]),
+            .key(localized("Lumières", "Lights"), "lightbulb", [55]),
+            .key("Smooth", "circle", [51]),
+            .key("Cage", "square.grid.3x3", [49]),
+            .key(localized("Tout", "All"), "arrow.up.left.and.down.right.magnifyingglass", [65])
+        ])
+        return WheelMenu([object, parts, model, tools, display], start: ["maya.object"])
     }
 
-    private static var mayaTools: WheelPage {
-        WheelPage(id: "maya.tools", title: localized("Outils", "Tools"), items: [
-            .key(localized("Sélection", "Select"), [81], "cursorarrow"),
-            .key(localized("Déplacer", "Move"), [87], "arrow.up.and.down.and.arrow.left.and.right"),
-            .key(localized("Tourner", "Rotate"), [69], "arrow.triangle.2.circlepath"),
-            .key(localized("Échelle", "Scale"), [82], "arrow.up.left.and.arrow.down.right"),
-            .key(localized("Grouper", "Group"), [17, 71], "square.stack"),
-            .key(localized("Dupliquer", "Duplicate"), [17, 68], "plus.square.on.square"),
-            .key(localized("Répéter", "Repeat"), [71], "repeat"),
-            .key(localized("Supprimer", "Delete"), [46], "trash")
+    // MARK: ZBrush
+
+    private static var zbrush: WheelMenu {
+        let t = transform(move: [87], rotate: [82], scale: [69])
+        let root = WheelPage(id: "zbrush.root", title: "ZBrush", items: [
+            .menu(localized("Brosses", "Brushes"), "paintbrush.pointed", "zbrush.brushes"),
+            .menu(localized("Géométrie", "Geometry"), "square.3.layers.3d", "zbrush.geometry"),
+            t[0],
+            .menu(localized("Masque", "Mask"), "theatermasks", "zbrush.mask"),
+            t[1],
+            .key(localized("Symétrie", "Symmetry"), "arrow.left.and.right.righttriangle.left.righttriangle.right", [88]),
+            t[2],
+            .menu(localized("Vue", "View"), "eye", "zbrush.view")
         ])
+        let brushes = WheelPage(id: "zbrush.brushes", title: localized("Brosses", "Brushes"), items: [
+            .typed("Standard", "paintbrush.pointed", "BST"), .typed("ClayBuildup", "square.3.layers.3d", "BCB"),
+            .typed("Move", "hand.raised", "BMV"), .typed("DamStandard", "scribble", "BDS"),
+            .typed("hPolish", "wand.and.stars", "BHP"), .typed("TrimDynamic", "scissors", "BTD"),
+            .typed("Inflate", "circle.fill", "BIN"), .typed("SnakeHook", "hand.draw", "BSH")
+        ])
+        let geometry = WheelPage(id: "zbrush.geometry", title: localized("Géométrie", "Geometry"), items: [
+            .key(localized("Diviser", "Divide"), "square.grid.3x3", [17, 68]),
+            .key(localized("Niveau +", "Level +"), "plus", [68]),
+            .key(localized("Niveau −", "Level −"), "minus", [16, 68]),
+            .key("Draw", "pencil.tip", [81])
+        ])
+        let mask = WheelPage(id: "zbrush.mask", title: localized("Masque", "Mask"), items: [
+            .key(localized("Effacer", "Clear"), "xmark", [17, 16, 65]),
+            .key(localized("Inverser", "Invert"), "circle.lefthalf.filled", [17, 73])
+        ])
+        let view = WheelPage(id: "zbrush.view", title: localized("Vue", "View"), items: [
+            .key(localized("Cadrer", "Frame"), "viewfinder", [70]),
+            .key("PolyFrame", "square.grid.3x3", [16, 70]),
+            .key("Persp", "cube.transparent", [80]),
+            .key("Solo", "circle.dashed", [17, 16, 83]),
+            .key(localized("Sol", "Floor"), "square.bottomhalf.filled", [16, 80])
+        ])
+        return WheelMenu([root, brushes, geometry, mask, view], start: ["zbrush.root"])
     }
 
-    private static var zbrushBrushes: WheelPage {
-        WheelPage(id: "zbrush.brushes", title: localized("Brosses", "Brushes"), items: [
-            .typed("Standard", "BST"), .typed("ClayBuildup", "BCB"), .typed("Move", "BMV"),
-            .typed("DamStandard", "BDS"), .typed("hPolish", "BHP"), .typed("TrimDynamic", "BTD"),
-            .typed("Inflate", "BIN"), .typed("SnakeHook", "BSH")
-        ])
-    }
+    // MARK: Photoshop
 
-    private static var zbrushTools: WheelPage {
-        WheelPage(id: "zbrush.tools", title: localized("Outils", "Tools"), items: [
-            .key("Draw", [81], "paintbrush.pointed"),
-            .key("Move", [87], "arrow.up.and.down.and.arrow.left.and.right"),
-            .key("Scale", [69], "arrow.up.left.and.arrow.down.right"),
-            .key("Rotate", [82], "arrow.triangle.2.circlepath"),
-            .key(localized("Cadrer", "Frame"), [70], "viewfinder"),
-            .key("PolyFrame", [16, 70], "square.grid.3x3"),
-            .key("Solo", [17, 16, 83], "circle.dashed"),
-            .key("Mask off", [17, 16, 65], "theatermasks")
+    private static var photoshop: WheelMenu {
+        let root = WheelPage(id: "photoshop.root", title: "Photoshop", items: [
+            .key(localized("Pinceau", "Brush"), "paintbrush.pointed", [66]),
+            .key(localized("Gomme", "Eraser"), "eraser", [69]),
+            .key(localized("Déplacer", "Move"), "arrow.up.and.down.and.arrow.left.and.right", [86]),
+            .menu(localized("Sélection", "Select"), "lasso", "photoshop.select"),
+            .key(localized("Transformer", "Transform"), "crop.rotate", [17, 84]),
+            delete([46]),
+            .key(localized("Pipette", "Eyedropper"), "eyedropper", [73]),
+            .key(localized("Ajuster", "Fit"), "viewfinder", [17, 48])
         ])
-    }
-
-    private static var photoshop: WheelPage {
-        WheelPage(id: "photoshop", title: localized("Outils", "Tools"), items: [
-            .key(localized("Pinceau", "Brush"), [66], "paintbrush.pointed"),
-            .key(localized("Gomme", "Eraser"), [69], "eraser"),
-            .key(localized("Déplacer", "Move"), [86], "arrow.up.and.down.and.arrow.left.and.right"),
-            .key("Lasso", [76], "lasso"),
-            .key(localized("Transformer", "Transform"), [17, 84], "crop.rotate"),
-            .key(localized("Pipette", "Eyedropper"), [73], "eyedropper"),
-            .key(localized("Ajuster", "Fit"), [17, 48], "viewfinder"),
-            .key(localized("Désélect.", "Deselect"), [17, 68], "rectangle.dashed")
+        let select = WheelPage(id: "photoshop.select", title: localized("Sélection", "Select"), items: [
+            .key("Lasso", "lasso", [76]),
+            .key("Rectangle", "rectangle.dashed", [77]),
+            .key(localized("Tout", "All"), "square.dashed", [17, 65]),
+            .key(localized("Désélect.", "Deselect"), "xmark", [17, 68]),
+            .key(localized("Inverser", "Invert"), "circle.lefthalf.filled", [17, 16, 73])
         ])
-    }
-
-    private static var general: WheelPage {
-        WheelPage(id: "general", title: localized("Général", "General"), items: [
-            WheelItem(label: localized("Annuler", "Undo"), symbol: "arrow.uturn.backward", action: .undo),
-            WheelItem(label: localized("Rétablir", "Redo"), symbol: "arrow.uturn.forward", action: .redo),
-            .key(localized("Copier", "Copy"), [17, 67], "doc.on.doc"),
-            .key(localized("Coller", "Paste"), [17, 86], "doc.on.clipboard"),
-            .key(localized("Enregistrer", "Save"), [17, 83], "square.and.arrow.down"),
-            .key(localized("Entrée", "Enter"), [13], "return"),
-            .key(localized("Échap", "Escape"), [27], "escape"),
-            .key(localized("Supprimer", "Delete"), [46], "trash")
-        ])
+        return WheelMenu([root, select], start: ["photoshop.root"])
     }
 }
 
@@ -262,27 +396,38 @@ enum WheelStore {
     static func applied(to page: WheelPage) -> WheelPage {
         let custom = all()
         let items = page.items.enumerated().map { custom["\(page.id).\($0.offset)"] ?? $0.element }
-        return WheelPage(id: page.id, title: page.title, items: items)
+        return WheelPage(id: page.id, title: page.title, items: items, leave: page.leave)
     }
+}
+
+/// What the Pencil or finger is over.
+enum WheelTarget: Equatable {
+    case hub
+    case seat(Int)
+    case outside
 }
 
 /// Seats are spread on a circle, the first one at the top, clockwise.
 enum WheelGeometry {
-    static let radius: CGFloat = 128
+    static let radius: CGFloat = 132
     static let seat: CGFloat = 78
-    static var extent: CGFloat { radius + seat / 2 + 12 }
+    static let hub: CGFloat = 52
+    static var extent: CGFloat { radius + seat / 2 + 16 }
 
     static func offset(_ index: Int, of count: Int) -> CGSize {
         let angle = CGFloat(index) / CGFloat(max(1, count)) * 2 * .pi - .pi / 2
         return CGSize(width: cos(angle) * radius, height: sin(angle) * radius)
     }
 
-    /// The seat under `point` for a wheel centred on `center`.
-    static func index(at point: CGPoint, center: CGPoint, count: Int) -> Int? {
-        (0..<count).first {
-            let offset = offset($0, of: count)
-            return hypot(point.x - center.x - offset.width, point.y - center.y - offset.height) <= seat / 2 + 8
-        }
+    /// As in a marking menu, the direction chooses the seat: no need to reach the icon.
+    static func target(at point: CGPoint, center: CGPoint, count: Int) -> WheelTarget {
+        let x = point.x - center.x, y = point.y - center.y
+        let distance = hypot(x, y)
+        if distance <= hub { return .hub }
+        if distance > radius + seat || count == 0 { return .outside }
+        let turns = (atan2(y, x) + .pi / 2) / (2 * .pi)
+        let index = Int((turns * CGFloat(count)).rounded())
+        return .seat((index % count + count) % count)
     }
 
     /// Keeps the whole wheel on screen.
@@ -294,11 +439,32 @@ enum WheelGeometry {
     }
 }
 
-/// Where the wheel is and which page it shows.
+/// Where the ring is and which section it shows.
 struct WheelState: Equatable {
     var center: CGPoint
-    var page = 0
+    var path: [String]
+    /// End of the line drawn from the centre.
+    var pointer: CGPoint?
     var highlight: Int?
+
+    mutating func enter(_ page: String) {
+        path.append(page)
+        highlight = nil
+    }
+
+    /// Returns to the parent section and gives what leaving this one must do.
+    mutating func back(in menu: WheelMenu) -> WheelAction? {
+        guard path.count > 1, let left = path.popLast() else { return nil }
+        highlight = nil
+        return menu.pages[left]?.leave ?? .nothing
+    }
+
+    /// Follows a mode change made in the application, without pulling the user out of a sub-section.
+    mutating func align(with menu: WheelMenu) {
+        let extra = path.dropFirst(menu.start.count)
+        let otherMode = extra.contains { menu.pages[$0]?.leave != .nothing }
+        if !path.starts(with: menu.start) || otherMode { path = menu.start }
+    }
 }
 
 private struct EditedSeat: Identifiable {
@@ -311,38 +477,70 @@ private struct EditedSeat: Identifiable {
 struct WheelView: View {
     @ObservedObject var controller: InputController
     @State private var edited: EditedSeat?
+    @State private var touched: Date?
 
     var body: some View {
-        if let wheel = controller.wheel {
-            let pages = controller.pages
-            let page = pages[wheel.page % pages.count]
-            ZStack {
-                // Touching outside closes, and nothing reaches the PC while the wheel is up.
-                Color.black.opacity(0.18)
-                    .contentShape(Rectangle())
-                    .onTapGesture { controller.closeWheel() }
-                ZStack {
-                    centre(page, pages: pages.count)
-                    ForEach(Array(page.items.enumerated()), id: \.offset) { index, item in
-                        seat(item, highlighted: wheel.highlight == index || isCurrent(item))
-                            .offset(WheelGeometry.offset(index, of: page.items.count))
-                            .onTapGesture { controller.choose(item) }
-                            .onLongPressGesture { edited = EditedSeat(page: page.id, index: index, item: item) }
-                            .accessibilityElement(children: .combine)
-                            .accessibilityAddTraits(.isButton)
-                    }
-                }
-                .position(wheel.center)
-            }
-            .ignoresSafeArea()
-            .transition(.opacity)
-            .sheet(item: $edited) { seat in
-                ShortcutEditor(item: seat.item) { item in
-                    WheelStore.save(item, page: seat.page, seat: seat.index)
-                    controller.refresh()
-                }
+        ZStack {
+            if let wheel = controller.wheel, let page = controller.page {
+                ring(wheel, page)
             }
         }
+        .sheet(item: $edited) { seat in
+            ShortcutEditor(item: seat.item) { item in
+                WheelStore.save(item, page: seat.page, seat: seat.index)
+                controller.refresh()
+            }
+        }
+    }
+
+    private func ring(_ wheel: WheelState, _ page: WheelPage) -> some View {
+        let tint = controller.app.tint
+        return ZStack {
+            // Nothing reaches the PC while the ring is up.
+            Color.black.opacity(0.22)
+            Circle()
+                .stroke(tint.opacity(0.35), lineWidth: 2)
+                .frame(width: WheelGeometry.radius * 2, height: WheelGeometry.radius * 2)
+                .position(wheel.center)
+            line(wheel, tint: tint)
+            hub(wheel, page, tint: tint)
+                .position(wheel.center)
+            ForEach(Array(page.items.enumerated()), id: \.offset) { index, item in
+                let offset = WheelGeometry.offset(index, of: page.items.count)
+                seat(item, tint: tint, highlighted: wheel.highlight == index, current: isCurrent(item))
+                    .position(x: wheel.center.x + offset.width, y: wheel.center.y + offset.height)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { controller.choose(item) }
+            }
+        }
+        .contentShape(Rectangle())
+        .gesture(stroke(page))
+        .onContinuousHover(coordinateSpace: .local) { phase in
+            if case .active(let location) = phase { controller.point(at: location) }
+        }
+        .ignoresSafeArea()
+        .transition(.opacity)
+    }
+
+    /// Tap a seat, or slide from the centre towards it. Holding a tool edits its shortcut.
+    private func stroke(_ page: WheelPage) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if touched == nil { touched = value.time }
+                controller.point(at: value.location)
+            }
+            .onEnded { value in
+                let held = touched.map { value.time.timeIntervalSince($0) > 0.6 } ?? false
+                touched = nil
+                let still = hypot(value.translation.width, value.translation.height) < 10
+                if held, still, case .seat(let index) = controller.target(at: value.location),
+                   page.items.indices.contains(index), page.items[index].opens == nil {
+                    edited = EditedSeat(page: page.id, index: index, item: page.items[index])
+                } else {
+                    controller.lift(at: value.location)
+                }
+            }
     }
 
     private func isCurrent(_ item: WheelItem) -> Bool {
@@ -350,37 +548,71 @@ struct WheelView: View {
         return false
     }
 
-    private func centre(_ page: WheelPage, pages: Int) -> some View {
-        Button { controller.nextPage() } label: {
-            VStack(spacing: 2) {
-                Text(controller.app.title).font(.caption2).foregroundStyle(.secondary)
-                Text(page.title).font(.headline)
-                if pages > 1 { Image(systemName: "arrow.left.arrow.right").font(.caption2) }
+    /// The line from the centre to the Pencil, as in Maya.
+    @ViewBuilder private func line(_ wheel: WheelState, tint: Color) -> some View {
+        if let end = wheel.pointer {
+            let x = end.x - wheel.center.x, y = end.y - wheel.center.y
+            let distance = hypot(x, y)
+            if distance > WheelGeometry.hub {
+                let start = CGPoint(x: wheel.center.x + x / distance * WheelGeometry.hub,
+                                    y: wheel.center.y + y / distance * WheelGeometry.hub)
+                Path { path in
+                    path.move(to: start)
+                    path.addLine(to: end)
+                }
+                .stroke(tint, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                Circle().fill(Color.white).frame(width: 10, height: 10).position(end)
             }
-            .foregroundStyle(.white)
-            .frame(width: 108, height: 108)
-            .background(.ultraThinMaterial, in: Circle())
         }
-        .buttonStyle(.plain)
-        .hoverEffect(.lift)
     }
 
-    private func seat(_ item: WheelItem, highlighted: Bool) -> some View {
+    private func hub(_ wheel: WheelState, _ page: WheelPage, tint: Color) -> some View {
         VStack(spacing: 3) {
-            if let symbol = item.symbol { Image(systemName: symbol).font(.title3) }
+            if wheel.path.count > 1 {
+                Image(systemName: "chevron.backward").font(.title3.weight(.bold))
+                Text(page.title).font(.caption.weight(.semibold))
+            } else {
+                Text(controller.app.title).font(.headline)
+                Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .padding(6)
+        .foregroundStyle(.white)
+        .frame(width: WheelGeometry.hub * 2, height: WheelGeometry.hub * 2)
+        .background(Color(white: 0.09), in: Circle())
+        .overlay(Circle().strokeBorder(tint, lineWidth: 3))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { controller.hubTapped() }
+    }
+
+    private func seat(_ item: WheelItem, tint: Color, highlighted: Bool, current: Bool) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: item.symbol).font(.title3.weight(.semibold))
             Text(item.label)
                 .font(.caption2.weight(.semibold))
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
-                .minimumScaleFactor(0.7)
+                .minimumScaleFactor(0.65)
         }
         .padding(6)
         .frame(width: WheelGeometry.seat, height: WheelGeometry.seat)
-        .foregroundStyle(highlighted ? Color.black : Color.white)
-        .background(highlighted ? AnyShapeStyle(Color.white) : AnyShapeStyle(.ultraThinMaterial), in: Circle())
-        .overlay(Circle().strokeBorder(Color.white.opacity(0.12)))
-        .contentShape(Circle())
-        .hoverEffect(.lift)
+        .foregroundStyle(.white)
+        .background(tint, in: Circle())
+        .brightness(highlighted ? 0.12 : 0)
+        .overlay(Circle().strokeBorder(Color.white.opacity(highlighted || current ? 1 : 0.14),
+                                       lineWidth: highlighted || current ? 3 : 1))
+        .overlay(alignment: .bottom) {
+            if item.opens != nil {
+                Image(systemName: "chevron.compact.down").font(.caption.weight(.bold)).padding(.bottom, 3)
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+        }
+        .scaleEffect(highlighted ? 1.14 : 1)
+        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+        .animation(.snappy(duration: 0.12), value: highlighted)
     }
 }
 
@@ -401,6 +633,7 @@ enum ShortcutKeys {
 private struct ShortcutEditor: View {
     @Environment(\.dismiss) private var dismiss
     let save: (WheelItem?) -> Void
+    private let symbol: String
     @State private var label: String
     @State private var control = false
     @State private var shift = false
@@ -409,6 +642,7 @@ private struct ShortcutEditor: View {
 
     init(item: WheelItem, save: @escaping (WheelItem?) -> Void) {
         self.save = save
+        symbol = item.symbol
         _label = State(initialValue: item.label)
         if case .keys(let steps) = item.action, steps.count == 1 {
             let codes = steps[0]
@@ -446,7 +680,7 @@ private struct ShortcutEditor: View {
                         if shift { codes.append(16) }
                         if alt { codes.append(18) }
                         codes.append(key)
-                        save(WheelItem(label: label.isEmpty ? "?" : label, symbol: nil, action: .keys([codes])))
+                        save(WheelItem(label: label.isEmpty ? "?" : label, symbol: symbol, action: .keys([codes])))
                         dismiss()
                     }
                 }

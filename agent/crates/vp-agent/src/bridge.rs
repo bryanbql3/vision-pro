@@ -60,6 +60,10 @@ pub fn valid_command(command: &str, value: &str) -> bool {
         "brush" => clean(value),
         "mode" => matches!(value, "OBJECT" | "EDIT" | "SCULPT" | "PAINT_WEIGHT" | "PAINT_VERTEX" | "PAINT_TEXTURE"),
         "select" => matches!(value, "VERT" | "EDGE" | "FACE"),
+        "add" => matches!(
+            value,
+            "CUBE" | "UV_SPHERE" | "ICO_SPHERE" | "CYLINDER" | "PLANE" | "CONE" | "TORUS" | "EMPTY"
+        ),
         _ => false,
     }
 }
@@ -169,6 +173,22 @@ fn apply_addon(user: &Path, programs: Option<&Path>, install: bool) -> std::io::
     Ok(status_of(user, programs))
 }
 
+fn refresh(user: &Path, versions: &[String]) {
+    for version in versions {
+        let file = startup_file(user, version);
+        if std::fs::read(&file).is_ok_and(|current| current != ADDON.as_bytes()) {
+            let _ = crate::paths::write_atomic(&file, ADDON.as_bytes());
+        }
+    }
+}
+
+/// Brings the copies installed by an earlier version up to date; installs nothing new.
+pub fn refresh_addon() {
+    if let Some(user) = blender_user_root() {
+        refresh(&user, &blender_versions(&user, programs_root().as_deref()));
+    }
+}
+
 /// Adds or removes the add-on in every Blender version of this user.
 pub fn set_addon(install: bool) -> std::io::Result<AddonStatus> {
     let user = blender_user_root()
@@ -191,6 +211,11 @@ mod tests {
         assert_eq!(status.versions, ["4.5", "5.3"]);
         assert_eq!(status.installed, ["4.5", "5.3"]);
         assert!(!user.join("notes/scripts").exists());
+        std::fs::write(startup_file(&user, "4.5"), "old").unwrap();
+        std::fs::remove_file(startup_file(&user, "5.3")).unwrap();
+        refresh(&user, &status.versions);
+        assert_eq!(std::fs::read_to_string(startup_file(&user, "4.5")).unwrap(), ADDON);
+        assert!(!startup_file(&user, "5.3").exists());
         let status = apply_addon(&user, Some(&programs), false).unwrap();
         assert!(status.installed.is_empty());
         let _ = std::fs::remove_dir_all(&root);

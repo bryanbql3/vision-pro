@@ -47,18 +47,25 @@ final class InputController: ObservableObject {
 
     /// Forced application from the settings, or "auto" to follow the PC.
     private var choice: String { UserDefaults.standard.string(forKey: "appProfile") ?? "auto" }
+    private var dwell: Task<Void, Never>?
+    private var hovered = WheelTarget.outside
+    /// Where the Pencil rested when the section changed: it must move away before it counts again.
+    private var blocked: WheelTarget?
 
     var app: CreativeApp { CreativeApp.current(choice: choice, detected: detected) }
 
-    /// The Blender add-on's report, only while the wheel is shaped for Blender.
+    /// The Blender add-on's report, only while the ring is shaped for Blender.
     var context: AppContext? { app == .blender ? reported : nil }
 
-    var pages: [WheelPage] {
-        WheelCatalog.pages(app: app, context: context, brushes: brushes).map { WheelStore.applied(to: $0) }
+    var menu: WheelMenu? { WheelCatalog.menu(app: app, context: context, brushes: brushes) }
+
+    var page: WheelPage? {
+        guard let id = wheel?.path.last, let page = menu?.pages[id] else { return nil }
+        return WheelStore.applied(to: page)
     }
 
     func follow(_ detected: CreativeApp?, _ context: AppContext?) {
-        let previous = (app, self.context?.mode)
+        let previous = (app: app, mode: self.context?.mode)
         self.detected = detected
         reported = context
         if let context, context.mode.hasPrefix("PAINT") || context.mode == "SCULPT" {
@@ -68,44 +75,103 @@ final class InputController: ObservableObject {
             brushes = BrushSlots.merge(stored, recent: context.recent)
             UserDefaults.standard.set(brushes, forKey: key)
         }
-        // Another application or mode: the first page is the relevant one again.
-        if previous != (app, self.context?.mode), wheel != nil {
-            wheel?.page = 0
-            wheel?.highlight = nil
+        // Leaving the application closes its ring.
+        if app != previous.app {
+            closeWheel()
+        } else if self.context?.mode != previous.mode, let menu {
+            wheel?.align(with: menu)
         }
     }
 
+    /// Does nothing outside a supported application.
     func openWheel(at point: CGPoint?) {
+        guard let menu else { return }
         let center = point ?? CGPoint(x: area.width / 2, y: area.height / 2)
         release()
-        wheel = WheelState(center: WheelGeometry.clamp(center, in: area))
+        hovered = .hub
+        blocked = .hub
+        wheel = WheelState(center: WheelGeometry.clamp(center, in: area), path: menu.start)
     }
 
-    func closeWheel() { wheel = nil }
-
-    func nextPage() {
-        wheel?.page += 1
-        wheel?.highlight = nil
+    func closeWheel() {
+        dwell?.cancel()
+        wheel = nil
     }
 
     /// Redraws after a shortcut was edited.
     func refresh() { objectWillChange.send() }
 
-    func seat(at point: CGPoint) -> Int? {
-        guard let wheel else { return nil }
-        let pages = pages
-        return WheelGeometry.index(at: point, center: wheel.center, count: pages[wheel.page % pages.count].items.count)
+    func target(at point: CGPoint) -> WheelTarget {
+        guard let wheel, let page else { return .outside }
+        return WheelGeometry.target(at: point, center: wheel.center, count: page.items.count)
+    }
+
+    /// The Pencil moves over the ring: resting on a section opens it, on the centre goes back.
+    func point(at point: CGPoint) {
+        guard wheel != nil else { return }
+        wheel?.pointer = point
+        let target = target(at: point)
+        if case .seat(let index) = target { wheel?.highlight = index } else { wheel?.highlight = nil }
+        guard target != hovered else { return }
+        hovered = target
+        dwell?.cancel()
+        guard target != blocked else { return }
+        blocked = nil
+        dwell = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(380))
+            if !Task.isCancelled { self?.rest(on: target) }
+        }
+    }
+
+    private func rest(on target: WheelTarget) {
+        switch target {
+        case .hub: back()
+        case .seat(let index):
+            if let page, page.items.indices.contains(index), page.items[index].opens != nil {
+                choose(page.items[index])
+            }
+        case .outside: break
+        }
+    }
+
+    /// A finger or Pencil tip lifted from the screen.
+    func lift(at point: CGPoint) {
+        dwell?.cancel()
+        switch target(at: point) {
+        case .hub: hubTapped()
+        case .seat(let index): choose(seat: index)
+        case .outside: closeWheel()
+        }
+    }
+
+    func hubTapped() {
+        if (wheel?.path.count ?? 0) > 1 { back() } else { closeWheel() }
+    }
+
+    func back() {
+        guard let menu, let action = wheel?.back(in: menu) else { return }
+        blocked = hovered
+        run(action)
     }
 
     func choose(seat index: Int) {
-        guard let wheel else { return }
-        let pages = pages
-        choose(pages[wheel.page % pages.count].items[index])
+        guard let page, page.items.indices.contains(index) else { return }
+        choose(page.items[index])
     }
 
     func choose(_ item: WheelItem) {
-        closeWheel()
-        switch item.action {
+        dwell?.cancel()
+        if let section = item.opens {
+            wheel?.enter(section)
+            blocked = hovered
+        } else {
+            closeWheel()
+        }
+        run(item.action)
+    }
+
+    private func run(_ action: WheelAction) {
+        switch action {
         case .keys(let steps):
             Task {
                 for (index, step) in steps.enumerated() {
@@ -119,6 +185,7 @@ final class InputController: ObservableObject {
         case .undo: combo(app.undoKeys)
         case .redo: combo(app.redoKeys)
         case .eraser: eraser.toggle()
+        case .nothing: break
         }
     }
 
@@ -364,10 +431,13 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
             squeezeOpened = controller.wheel == nil
             if squeezeOpened { controller.openWheel(at: location) }
         case .changed:
-            if let location { controller.wheel?.highlight = controller.seat(at: location) }
+            if let location { controller.point(at: location) }
         case .ended:
-            if let location, let seat = controller.seat(at: location) { controller.choose(seat: seat) }
-            else if !squeezeOpened { controller.closeWheel() }
+            if let location, case .seat(let index) = controller.target(at: location) {
+                controller.choose(seat: index)
+            } else if !squeezeOpened {
+                controller.closeWheel()
+            }
         default:
             controller.closeWheel()
         }

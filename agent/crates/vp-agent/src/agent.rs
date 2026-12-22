@@ -249,6 +249,7 @@ impl Agent {
     }
 
     pub fn start_service(&self) -> anyhow::Result<()> {
+        crate::bridge::refresh_addon();
         let mut service = self.service.lock();
         if service.is_some() {
             return Ok(());
