@@ -17,6 +17,8 @@ final class CableBridge: ObservableObject {
 
     private var tunnelListener: NWListener?
     private var proxyListener: NWListener?
+    /// Tunnels that have not introduced themselves yet: nothing else keeps them alive.
+    private var arriving: [Tunnel] = []
     private var idle: Tunnel?
     private var active: [Tunnel] = []
     private let tunnelPort: UInt16
@@ -39,6 +41,8 @@ final class CableBridge: ObservableObject {
         tunnelListener = nil
         proxyListener = nil
         proxyPort = nil
+        arriving.forEach { $0.close() }
+        arriving = []
         idle?.close()
         idle = nil
         active.forEach { $0.close() }
@@ -85,11 +89,13 @@ final class CableBridge: ObservableObject {
     private func accept(_ connection: NWConnection) {
         let tunnel = Tunnel(connection)
         tunnel.onClose = { [weak self] closed in self?.lost(closed) }
+        arriving.append(tunnel)
         tunnel.start(preambleLimit: Self.preambleLimit) { [weak self, weak tunnel] line in
             guard let self, let tunnel, let pc = Self.computer(from: line) else {
                 tunnel?.close()
                 return
             }
+            self.arriving.removeAll { $0 === tunnel }
             self.idle?.close()
             self.idle = tunnel
             if self.peer != pc { self.peer = pc }
@@ -97,6 +103,10 @@ final class CableBridge: ObservableObject {
     }
 
     private func lost(_ tunnel: Tunnel) {
+        if arriving.contains(where: { $0 === tunnel }) {
+            arriving.removeAll { $0 === tunnel }
+            return
+        }
         active.removeAll { $0 === tunnel }
         if idle === tunnel {
             idle = nil
