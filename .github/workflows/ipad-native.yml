@@ -1,7 +1,7 @@
 name: iPad native
 on:
   push:
-    branches: [feature/ipad-native]
+    branches: [feature/ipad-native, build/ipad-wheel-preview]
   pull_request:
     paths:
       - apps/ipad-native/**

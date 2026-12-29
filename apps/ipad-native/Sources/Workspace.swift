@@ -106,6 +106,7 @@ private struct HomeView: View {
             VStack(alignment: .leading, spacing: 20) {
                 if let error = model.error { errorCard(error) }
                 if model.busy { busyCard }
+                PulseHeader()
                 cableCard
                 if !model.computers.isEmpty {
                     Text(localized("Mes PC", "My PCs")).font(.title2.bold())
@@ -290,18 +291,22 @@ private struct Preferences: View {
     @ObservedObject private var pencil = PencilMonitor.shared
 
     var body: some View {
-        Form {
-            Section {
+        List {
+            NavigationLink {
+                Form {
                 Picker(localized("Liaison", "Link"), selection: $connection) {
                     ForEach(ConnectionPreference.allCases) { Text($0.title).tag($0.rawValue) }
                 }
                 Toggle(localized("Se connecter dès que le câble est branché", "Connect as soon as the cable is plugged in"),
                        isOn: $autoConnect)
                 Toggle(localized("Sans vidéo (tablette graphique)", "No picture (drawing tablet)"), isOn: $pictureless)
-            } header: {
-                Text(localized("Connexion", "Connection"))
-            }
-            Section {
+                }.navigationTitle(localized("Connexion", "Connection"))
+            } label: { Label(localized("Connexion", "Connection"), systemImage: "wifi") }
+            NavigationLink {
+                RingSettings()
+            } label: { Label(localized("Roue des outils", "Tool wheel"), systemImage: "circle.grid.cross") }
+            NavigationLink {
+                Form {
                 LabeledContent(localized("Stylet détecté", "Detected Pencil"), value: pencil.traits.model)
                 if !pencil.traits.capabilities.isEmpty {
                     LabeledContent(localized("Fonctions vues", "Features seen"), value: pencil.traits.capabilities)
@@ -314,10 +319,10 @@ private struct Preferences: View {
                 }
                 Toggle(localized("Ignorer la paume pendant le dessin", "Ignore the palm while drawing"), isOn: $palmRejection)
                 Button(localized("Refaire la détection", "Detect again")) { pencil.reset() }
-            } header: {
-                Text("Apple Pencil")
-            }
-            Section(localized("Session", "Session")) {
+                }.navigationTitle("Apple Pencil")
+            } label: { Label("Apple Pencil", systemImage: "applepencil") }
+            NavigationLink {
+                Form {
                 Picker(localized("Qualité", "Quality"), selection: $quality) {
                     Text(localized("Latence minimale", "Low latency")).tag("low-latency")
                     Text(localized("Équilibrée", "Balanced")).tag("balanced")
@@ -328,16 +333,48 @@ private struct Preferences: View {
                     Text(localized("Automatique", "Automatic")).tag("auto")
                     ForEach(CreativeApp.allCases.filter { $0 != .other }) { Text($0.title).tag($0.rawValue) }
                 }
-                NavigationLink(localized("Anneau d’actions", "Action ring")) { RingSettings() }
                 Toggle(localized("Barre d’outils à droite (gaucher)", "Toolbar on the right (left-handed)"), isOn: $toolbarRight)
                 Picker(localized("Langue", "Language"), selection: $language) {
                     Text("Français").tag("fr")
                     Text("English").tag("en")
                 }
-            }
+                }.navigationTitle(localized("Session", "Session"))
+            } label: { Label(localized("Session et affichage", "Session and display"), systemImage: "display") }
         }
     }
 }
+
+private struct PulseHeader: View {
+    @Environment(\.accessibilityReduceMotion) var reduced
+    @State private var point = UnitPoint.center
+    var body: some View {
+        GeometryReader { proxy in
+            TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduced)) { time in
+                let phase = reduced ? 0 : time.date.timeIntervalSinceReferenceDate * 0.6
+                Canvas { context, size in
+                    for line in 0..<32 {
+                        var path = Path()
+                        for step in 0...100 {
+                            let t = Double(step) / 100
+                            let wave = sin(phase + t * 7 + Double(line) * 0.065)
+                            let delta = t - Double(point.x)
+                            let lift = exp(-40 * delta * delta) * (Double(point.y) - 0.5)
+                            let y = 55 + wave * 30 + Double(line - 16) * 1.1 + lift * 55
+                            let position = CGPoint(x: size.width * t, y: y)
+                            if step == 0 { path.move(to: position) } else { path.addLine(to: position) }
+                        }
+                        context.stroke(path, with: .color(.cyan.opacity(0.36)), lineWidth: 0.8)
+                    }
+                }
+            }
+            .onContinuousHover { phase in
+                if case .active(let p) = phase { point = UnitPoint(x: p.x / max(1, proxy.size.width), y: p.y / 110) }
+                else { point = .center }
+            }
+        }.frame(height: 110).clipped()
+    }
+}
+
 
 /// Full-screen session. It stays up while the app moves between cable and Wi-Fi.
 private struct SessionScreen: View {
@@ -417,7 +454,7 @@ private struct SessionView: View {
             if controller.app != .other {
                 Text(controller.app.title).foregroundStyle(controller.app.tint)
             }
-            if let latency = model.latency { Text("\(latency) ms").monospacedDigit().foregroundStyle(.secondary) }
+            if let latency = model.latency { Text("RTT \(latency) ms · P50 \(model.percentile(0.5)) · P95 \(model.percentile(0.95))").monospacedDigit().foregroundStyle(.secondary) }
         }
         .font(.footnote.weight(.semibold))
         .padding(.horizontal, 14).padding(.vertical, 8)

@@ -722,5 +722,61 @@
     }
    ]
   }
- ]
+ ],
+ "houdini": [
+  {
+    "id": "houdini.scene",
+    "title": "Scène",
+    "seats": [
+      {
+        "label": "Sélection",
+        "keys": [
+          83
+        ]
+      },
+      {
+        "label": "Déplacer",
+        "keys": [
+          84
+        ]
+      },
+      {
+        "label": "Tourner",
+        "keys": [
+          82
+        ]
+      },
+      {
+        "label": "Échelle",
+        "keys": [
+          69
+        ]
+      },
+      {
+        "label": "Cadrer",
+        "keys": [
+          70
+        ]
+      },
+      {
+        "label": "Menu",
+        "keys": [
+          9
+        ]
+      },
+      {
+        "label": "Supprimer",
+        "keys": [
+          46
+        ]
+      },
+      {
+        "label": "Accueil",
+        "keys": [
+          72
+        ]
+      }
+    ]
+  }
+]
 }

@@ -8,7 +8,7 @@ final class WheelTests: XCTestCase {
         XCTAssertEqual(CreativeApp.current(choice: "auto", detected: nil), .other)
     }
 
-    private let apps: [CreativeApp] = [.blender, .maya, .zbrush, .photoshop]
+    private let apps: [CreativeApp] = [.blender, .houdini, .maya, .zbrush, .photoshop]
 
     func testThereIsNoRingOutsideTheSupportedApplications() {
         XCTAssertNil(WheelCatalog.menu(app: .other, context: nil, brushes: []))
@@ -108,6 +108,13 @@ final class WheelTests: XCTestCase {
                     if let keys = seat.keys { XCTAssertEqual(item.action, .keys([keys]), seat.label) }
                 }
             }
+        }
+    }
+
+    func testInvalidRingDataIsRejected() {
+        for keys in [[], [0], [17, 16, 18, 87, 90]] {
+            let item: [String: Any] = ["label": "Test", "keys": keys]
+            XCTAssertNil(RingDocument(message: ["updated": 1, "items": ["maya.object.2": item]]))
         }
     }
 

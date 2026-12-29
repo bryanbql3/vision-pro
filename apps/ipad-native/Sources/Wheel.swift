@@ -2,12 +2,13 @@ import SwiftUI
 
 /// The application the wheel and the toolbar are shaped for.
 enum CreativeApp: String, CaseIterable, Identifiable {
-    case blender, maya, zbrush, photoshop, other
+    case blender, houdini, maya, zbrush, photoshop, other
 
     var id: String { rawValue }
     var title: String {
         switch self {
         case .blender: return "Blender"
+        case .houdini: return "Houdini"
         case .maya: return "Maya"
         case .zbrush: return "ZBrush"
         case .photoshop: return "Photoshop"
@@ -19,6 +20,7 @@ enum CreativeApp: String, CaseIterable, Identifiable {
     var tint: Color {
         switch self {
         case .blender: return Color(red: 0.91, green: 0.49, blue: 0.05)
+        case .houdini: return .orange
         case .maya: return Color(red: 0.05, green: 0.55, blue: 0.64)
         case .zbrush: return Color(red: 0.50, green: 0.29, blue: 0.16)
         case .photoshop: return Color(red: 0.11, green: 0.42, blue: 0.78)
@@ -33,7 +35,7 @@ enum CreativeApp: String, CaseIterable, Identifiable {
 
     var frameKeys: [UInt16] {
         switch self {
-        case .maya, .zbrush: return [70]
+        case .houdini, .maya, .zbrush: return [70]
         case .photoshop: return [17, 48]
         case .blender, .other: return [110]
         }
@@ -43,7 +45,7 @@ enum CreativeApp: String, CaseIterable, Identifiable {
     var redoKeys: [UInt16] {
         switch self {
         case .blender, .zbrush, .photoshop: return [17, 16, 90]
-        case .maya, .other: return [17, 89]
+        case .houdini, .maya, .other: return [17, 89]
         }
     }
 }
@@ -161,6 +163,18 @@ enum WheelCatalog {
     static func menu(app: CreativeApp, context: AppContext?, brushes: [String]) -> WheelMenu? {
         switch app {
         case .blender: return blender(context, brushes)
+        case .houdini:
+            let scene = WheelPage(id: "houdini.scene", title: "Scène", items: [
+                .key("Sélection", "cursorarrow", [83]),
+                .key("Déplacer", "move.3d", [84]),
+                .key("Tourner", "rotate.right", [82]),
+                .key("Échelle", "arrow.up.left.and.arrow.down.right", [69]),
+                .key("Cadrer", "viewfinder", [70]),
+                .key("Menu", "list.bullet", [9]),
+                .key("Supprimer", "trash", [46]),
+                .key("Accueil", "house", [72])
+            ])
+            return WheelMenu([scene], start: [scene.id])
         case .maya: return maya
         case .zbrush: return zbrush
         case .photoshop: return photoshop
@@ -406,12 +420,29 @@ struct RingDocument: Codable, Equatable {
         guard JSONSerialization.isValidJSONObject(fields),
               let data = try? JSONSerialization.data(withJSONObject: fields),
               let document = try? JSONDecoder().decode(RingDocument.self, from: data) else { return nil }
+        guard (0...9_000_000_000_000).contains(document.updated), document.items.count <= 128,
+              document.items.allSatisfy({ id, item in
+                  (1...40).contains(id.utf8.count) && (1...24).contains(item.label.count)
+                  && !item.label.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+                  && (1...4).contains(item.keys.count) && item.keys.allSatisfy { (8...254).contains($0) }
+              }) else { return nil }
         self = document
     }
 }
 
 enum WheelStore {
-    private static let key = "ringDocument"
+    private static var key: String {
+        UserDefaults.standard.string(forKey: "selectedRing") ?? "ringDocument"
+    }
+
+    static func selectPC(_ fingerprint: String) {
+        let defaults = UserDefaults.standard
+        let destination = "ringDocument." + fingerprint
+        if defaults.string(forKey: "selectedRing") == nil, defaults.data(forKey: destination) == nil {
+            defaults.set(defaults.data(forKey: "ringDocument"), forKey: destination)
+        }
+        defaults.set(destination, forKey: "selectedRing")
+    }
     static let changed = Notification.Name("ringChanged")
 
     static func document() -> RingDocument {
@@ -703,6 +734,14 @@ enum ShortcutKeys {
 private struct ShortcutEditor: View {
     @Environment(\.dismiss) private var dismiss
     let save: (WheelItem?) -> Void
+    var conflicts: [[UInt16]: String] = [:]
+    private var combination: [UInt16] {
+        var codes: [UInt16] = []
+        if control { codes.append(17) }
+        if shift { codes.append(16) }
+        if alt { codes.append(18) }
+        return codes + [key]
+    }
     private let symbol: String
     @State private var label: String
     @State private var control = false
@@ -710,8 +749,9 @@ private struct ShortcutEditor: View {
     @State private var alt = false
     @State private var key: UInt16 = 65
 
-    init(item: WheelItem, save: @escaping (WheelItem?) -> Void) {
+    init(item: WheelItem, conflicts: [[UInt16]: String] = [:], save: @escaping (WheelItem?) -> Void) {
         self.save = save
+        self.conflicts = conflicts
         symbol = item.symbol
         _label = State(initialValue: item.label)
         if case .keys(let steps) = item.action, steps.count == 1 {
@@ -726,6 +766,12 @@ private struct ShortcutEditor: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let other = conflicts[combination] {
+                    Label("Déjà utilisé · " + other, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+                if [[18,9],[18,115],[17,27],[17,16,27]].contains(combination) {
+                    Text("Raccourci système Windows").foregroundStyle(.orange)
+                }
                 TextField(localized("Nom", "Name"), text: $label)
                 Toggle("Ctrl", isOn: $control)
                 Toggle("Shift", isOn: $shift)
@@ -772,39 +818,67 @@ struct RingSettings: View {
     @State private var edited: Seat?
     @State private var revision = 0
 
+    @State private var section = ""
+    @State private var resetting = false
+
+    private func conflicts(_ seat: Seat, _ menu: WheelMenu?) -> [[UInt16]: String] {
+        guard let page = menu?.pages[seat.page] else { return [:] }
+        var result: [[UInt16]: String] = [:]
+        for (index, item) in WheelStore.applied(to: page).items.enumerated() where index != seat.index {
+            if case .keys(let keys) = item.action, keys.count == 1 { result[keys[0]] = item.label }
+        }
+        return result
+    }
+
+    private func ring(_ page: WheelPage) -> some View {
+        GeometryReader { proxy in
+            let size = min(proxy.size.width, proxy.size.height)
+            ZStack {
+                Circle().stroke(app.tint.opacity(0.23), lineWidth: size * 0.17).frame(width: size * 0.71)
+                Text(page.title).font(.headline).frame(width: size * 0.36)
+                ForEach(Array(page.items.enumerated()), id: \.offset) { index, item in
+                    let angle = Double(index) * 2 * Double.pi / Double(page.items.count)
+                    Button {
+                        if let target = item.opens { section = target }
+                        else { edited = Seat(page: page.id, index: index, item: item) }
+                    } label: {
+                        VStack {
+                            Image(systemName: item.symbol).font(.title2)
+                            Text(item.label).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.6)
+                        }
+                        .frame(width: min(96, size * 0.27), height: min(70, size * 0.23))
+                        .background(app.tint.gradient, in: RoundedRectangle(cornerRadius: 18))
+                        .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .offset(x: CGFloat(sin(angle)) * size * 0.35, y: -CGFloat(cos(angle)) * size * 0.35)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.frame(height: 410)
+    }
+
     var body: some View {
-        let menu = WheelCatalog.menu(app: app, context: app == .blender ? AppContext(mode: "OBJECT") : nil,
-                                     brushes: [])
+        let menu = WheelCatalog.menu(app: app, context: app == .blender ? AppContext(mode: "OBJECT") : nil, brushes: [])
         Form {
-            Picker(localized("Logiciel", "Application"), selection: $app) {
+            Picker("Logiciel", selection: $app) {
                 ForEach(CreativeApp.allCases.filter { $0 != .other }) { Text($0.title).tag($0) }
             }
-            .pickerStyle(.segmented)
-            if let menu {
-                ForEach(menu.order.filter { $0 != "blender.sculpt" && $0 != "blender.paint" && $0 != "blender.view" },
-                        id: \.self) { id in
-                    if let page = menu.pages[id].map(WheelStore.applied) {
-                        Section(page.title) {
-                            ForEach(Array(page.items.enumerated()), id: \.offset) { index, item in
-                                if item.opens == nil {
-                                    Button { edited = Seat(page: id, index: index, item: item) } label: {
-                                        Label(item.label, systemImage: item.symbol).foregroundStyle(.white)
-                                    }
-                                }
-                            }
-                        }
-                    }
+            if let menu, let original = menu.pages[section] ?? menu.pages[menu.order.first ?? ""] {
+                let page = WheelStore.applied(to: original)
+                Picker("Section", selection: Binding(get: { page.id }, set: { section = $0 })) {
+                    ForEach(menu.order, id: \.self) { id in Text(menu.pages[id]?.title ?? id).tag(id) }
                 }
+                ring(page)
             }
-            Button(localized("Tout réinitialiser", "Reset everything"), role: .destructive) {
-                WheelStore.reset()
-                revision += 1
-            }
+            Button("Réinitialiser toutes les roues", role: .destructive) { resetting = true }
         }
-        .id("\(app.rawValue).\(revision)")
-        .navigationTitle(localized("Anneau d’actions", "Action ring"))
+        .id(revision)
+        .navigationTitle("Roue des outils")
+        .confirmationDialog("Effacer les personnalisations de ce PC ?", isPresented: $resetting) {
+            Button("Réinitialiser", role: .destructive) { WheelStore.reset(); revision += 1 }
+        }
         .sheet(item: $edited) { seat in
-            ShortcutEditor(item: seat.item) { item in
+            ShortcutEditor(item: seat.item, conflicts: conflicts(seat, menu)) { item in
                 WheelStore.save(item, page: seat.page, seat: seat.index)
                 revision += 1
             }

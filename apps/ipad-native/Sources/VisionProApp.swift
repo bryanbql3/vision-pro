@@ -82,6 +82,12 @@ final class ClientModel: ObservableObject {
     /// True from the first picture until the user leaves or the connection is given up.
     @Published private(set) var inSession = false
     @Published private(set) var latency: Int?
+    @Published private(set) var samples: [Int] = []
+    func percentile(_ fraction: Double) -> String {
+        guard !samples.isEmpty else { return "—" }
+        let index = max(0, Int(ceil(Double(samples.count) * fraction)) - 1)
+        return String(samples.sorted()[index]) + " ms"
+    }
     @Published private(set) var display = CGSize(width: 16, height: 9)
     /// The PC sends no picture: the iPad is a drawing tablet.
     @Published private(set) var pictureless = false
@@ -225,6 +231,7 @@ final class ClientModel: ObservableObject {
         case .pending(let sas, _): pending = sas
         case .paired: pending = nil
         case .ready(let allowed):
+            WheelStore.selectPC(pc.fingerprint)
             active = pc
             busy = false
             computers = (try? Vault.computers()) ?? [pc]
@@ -301,7 +308,12 @@ final class ClientModel: ObservableObject {
         switch message["t"] as? String {
         case "pong":
             if let sent = message["t0"] as? Double {
-                latency = max(0, Int((Date().timeIntervalSince1970 * 1000 - sent).rounded()))
+                let elapsed = Date().timeIntervalSince1970 * 1000 - sent
+                guard (0...60000).contains(elapsed) else { return }
+                let measurement = Int(elapsed.rounded())
+                latency = measurement
+                samples.append(measurement)
+                if samples.count > 300 { samples.removeFirst() }
             }
         case "video.applied":
             if let size = try? Signaling.videoSize(message) {
@@ -362,6 +374,7 @@ final class ClientModel: ObservableObject {
         cableStream = nil
         media = nil
         latency = nil
+        samples.removeAll()
         detected = nil
         appContext = nil
         UIApplication.shared.isIdleTimerDisabled = false

@@ -3,7 +3,7 @@ import { api, type Ring } from './api';
 import catalog from './ring-catalog.json';
 
 type App = keyof typeof catalog;
-const APPS: [App, string][] = [['blender', 'Blender'], ['maya', 'Maya'], ['zbrush', 'ZBrush'], ['photoshop', 'Photoshop']];
+const APPS: [App, string][] = [['blender', 'Blender'], ['houdini', 'Houdini'], ['maya', 'Maya'], ['zbrush', 'ZBrush'], ['photoshop', 'Photoshop']];
 const NAMES: Record<number, string> = { 8: 'Retour', 9: 'Tab', 13: 'Entrée', 16: 'Shift', 17: 'Ctrl', 18: 'Alt', 27: 'Échap', 32: 'Espace', 33: 'Page ↑', 34: 'Page ↓', 35: 'Fin', 36: 'Début', 37: '←', 38: '↑', 39: '→', 40: '↓', 46: 'Suppr', 110: 'Num .', 188: ',', 190: '.' };
 const keyName = (code: number) => NAMES[code] ?? (code >= 112 && code <= 123 ? `F${code - 111}` : code >= 96 && code <= 105 ? `Num ${code - 96}` : String.fromCharCode(code));
 const shortcutName = (keys?: number[]) => keys?.map(keyName).join(' + ') ?? 'Auto';
