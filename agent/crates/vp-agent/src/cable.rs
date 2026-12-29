@@ -20,9 +20,12 @@ use tokio::task::JoinHandle;
 /// Port the iPad app listens on (loopback only on the tablet).
 pub const IPAD_PORT: u16 = 47810;
 const APPLE_SERVICE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 27015);
-const SCAN: Duration = Duration::from_millis(1000);
-const RETRY: Duration = Duration::from_millis(700);
-const STEP: Duration = Duration::from_secs(5);
+const SCAN: Duration = Duration::from_millis(500);
+const RETRY: Duration = Duration::from_millis(250);
+const STEP: Duration = Duration::from_secs(3);
+/// Failed or empty device lists in a row before the cable is considered gone. The Apple service
+/// is shared with other programs and misses a request now and then.
+const MISSES: u32 = 4;
 const MAX_REPLY: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -96,37 +99,97 @@ fn publish(core: &Core, status: CableStatus) {
     }
 }
 
+/// Remembers the plugged-in devices through short hiccups of the Apple service.
+#[derive(Default)]
+struct Presence {
+    service: bool,
+    failures: u32,
+    /// Device and how many lists in a row did not have it.
+    devices: Vec<(u32, u32)>,
+}
+
+impl Presence {
+    /// `None` is a request that failed.
+    fn update(&mut self, listed: Option<&[u32]>) {
+        match listed {
+            Some(_) => {
+                self.failures = 0;
+                self.service = true;
+            }
+            None => {
+                self.failures += 1;
+                self.service &= self.failures < MISSES;
+            }
+        }
+        let listed = listed.unwrap_or_default();
+        for (id, missed) in &mut self.devices {
+            *missed = if listed.contains(id) { 0 } else { *missed + 1 };
+        }
+        self.devices.retain(|(_, missed)| *missed < MISSES);
+        for id in listed {
+            if !self.devices.iter().any(|(known, _)| known == id) {
+                self.devices.push((*id, 0));
+            }
+        }
+    }
+
+    fn ids(&self) -> Vec<u32> {
+        self.devices.iter().map(|(id, _)| *id).collect()
+    }
+}
+
+/// Running sessions. They belong to the monitor and not to a device's worker: only the closing of
+/// their own tunnel may end them, never a missing line in a device list.
+type Sessions = Arc<tokio::sync::Mutex<tokio::task::JoinSet<()>>>;
+
 async fn monitor(core: Arc<Core>) {
     let mut workers: HashMap<u32, Worker> = HashMap::new();
     let ready = Arc::new(parking_lot::Mutex::new(HashSet::<u32>::new()));
+    let sessions: Sessions = Arc::default();
+    let mut presence = Presence::default();
     loop {
         let enabled = core.settings.read().network.usb_direct;
-        let listed = if enabled {
-            tokio::time::timeout(STEP, list_devices(service_address()))
+        if enabled {
+            let listed = tokio::time::timeout(STEP, list_devices(service_address()))
                 .await
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("Apple USB service timed out")))
-        } else {
-            Ok(vec![])
-        };
-        let (service, devices) = match listed {
-            Ok(devices) => (enabled, devices),
-            Err(error) => {
-                tracing::debug!(%error, "Apple USB service unavailable");
-                (false, vec![])
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Apple USB service timed out")));
+            match listed {
+                Ok(devices) => presence.update(Some(&devices)),
+                Err(error) => {
+                    if presence.service {
+                        tracing::warn!(%error, "Apple USB service did not answer");
+                    }
+                    presence.update(None);
+                }
             }
-        };
-        workers.retain(|id, _| devices.contains(id));
+        } else {
+            presence = Presence::default();
+        }
+        let devices = presence.ids();
+        workers.retain(|id, _| {
+            let kept = devices.contains(id);
+            if !kept {
+                tracing::info!(device = id, "cable: device gone");
+            }
+            kept
+        });
         ready.lock().retain(|id| devices.contains(id));
         for id in &devices {
             if workers.get(id).is_none_or(|w| w.task.is_finished()) {
-                let task = tokio::spawn(device_loop(core.clone(), *id, ready.clone()));
+                tracing::info!(device = id, "cable: device attached");
+                let task = tokio::spawn(device_loop(
+                    core.clone(),
+                    *id,
+                    ready.clone(),
+                    sessions.clone(),
+                ));
                 workers.insert(*id, Worker { task });
             }
         }
         publish(
             &core,
             CableStatus {
-                service,
+                service: presence.service,
                 devices: devices.len(),
                 ready: ready.lock().len(),
             },
@@ -136,13 +199,18 @@ async fn monitor(core: Arc<Core>) {
 }
 
 /// Keeps one tunnel armed to a device; each tunnel the app starts using is served in the background.
-async fn device_loop(core: Arc<Core>, device: u32, ready: Arc<parking_lot::Mutex<HashSet<u32>>>) {
-    let mut sessions = tokio::task::JoinSet::new();
+async fn device_loop(
+    core: Arc<Core>,
+    device: u32,
+    ready: Arc<parking_lot::Mutex<HashSet<u32>>>,
+    sessions: Sessions,
+) {
     loop {
-        while sessions.try_join_next().is_some() {}
         match arm(&core, device).await {
             Ok(mut tunnel) => {
-                ready.lock().insert(device);
+                if ready.lock().insert(device) {
+                    tracing::info!(device, "cable: iPad app ready");
+                }
                 // The app sends nothing until it wants a session, so waiting here costs nothing
                 // and the local server's TLS timer does not start before it is needed.
                 let mut first = [0u8; 4096];
@@ -150,21 +218,32 @@ async fn device_loop(core: Arc<Core>, device: u32, ready: Arc<parking_lot::Mutex
                     Ok(n) if n > 0 => {
                         let core = core.clone();
                         let head = first[..n].to_vec();
+                        let mut sessions = sessions.lock().await;
+                        while sessions.try_join_next().is_some() {}
                         sessions.spawn(async move {
-                            if let Err(error) = splice(core, tunnel, head).await {
-                                tracing::debug!(%error, "cable session ended");
+                            let started = std::time::Instant::now();
+                            let result = splice(core, tunnel, head).await;
+                            let seconds = started.elapsed().as_secs();
+                            match result {
+                                Ok(()) => tracing::info!(seconds, "cable: tunnel closed"),
+                                Err(error) => {
+                                    tracing::warn!(%error, seconds, "cable: tunnel broken")
+                                }
                             }
                         });
                     }
                     _ => {
-                        ready.lock().remove(&device);
+                        if ready.lock().remove(&device) {
+                            tracing::info!(device, "cable: iPad app closed");
+                        }
                         tokio::time::sleep(RETRY).await;
                     }
                 }
             }
             Err(error) => {
-                ready.lock().remove(&device);
-                tracing::trace!(%error, "iPad app not listening on the cable yet");
+                if ready.lock().remove(&device) {
+                    tracing::info!(device, %error, "cable: iPad app closed");
+                }
                 tokio::time::sleep(RETRY).await;
             }
         }
@@ -333,6 +412,34 @@ mod tests {
         assert!(body.contains("<key>MessageType</key><string>Connect</string>"));
         let value: plist::Value = plist::from_bytes(body.as_bytes()).unwrap();
         assert!(value.as_dictionary().is_some());
+    }
+
+    #[test]
+    fn a_hiccup_of_the_apple_service_does_not_unplug_the_ipad() {
+        let mut presence = Presence::default();
+        presence.update(Some(&[7]));
+        for missing in [None, Some(&[][..]), None] {
+            presence.update(missing);
+            assert_eq!(presence.ids(), vec![7]);
+            assert!(presence.service);
+        }
+        presence.update(Some(&[7]));
+        for _ in 0..MISSES {
+            presence.update(Some(&[]));
+        }
+        assert!(presence.ids().is_empty(), "a real unplug is still seen");
+        for _ in 0..MISSES {
+            presence.update(None);
+        }
+        assert!(!presence.service);
+    }
+
+    #[test]
+    fn a_reattached_ipad_gets_its_worker_at_once() {
+        let mut presence = Presence::default();
+        presence.update(Some(&[7]));
+        presence.update(Some(&[8]));
+        assert!(presence.ids().contains(&8));
     }
 
     #[test]

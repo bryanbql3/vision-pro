@@ -35,6 +35,26 @@ final class CableTests: XCTestCase {
         XCTAssertEqual(ConnectionPreference.wifi.routes(cable: 5000), [.network])
     }
 
+    func testTheCableTakesOverFromWiFi() {
+        func decide(_ target: String?, _ route: Route?, pairing: Bool = false, automatic: Bool = true) -> CableArrival {
+            CableArrival.decide(peer: "pc", target: target, route: route, pairing: pairing, automatic: automatic)
+        }
+        XCTAssertEqual(decide(nil, nil), .open)
+        XCTAssertEqual(decide(nil, nil, automatic: false), .ignore)
+        // The PC comes back on the cable while Wi-Fi is being tried, or in use.
+        XCTAssertEqual(decide("pc", .network), .move)
+        XCTAssertEqual(decide("pc", .network, pairing: true), .ignore)
+        XCTAssertEqual(decide("pc", .cable(port: 5000)), .ignore)
+        XCTAssertEqual(decide("pc", nil), .ignore)
+        XCTAssertEqual(decide("other", .network), .ignore)
+    }
+
+    func testAnUnreachablePCIsGivenUpQuickly() {
+        XCTAssertLessThanOrEqual(Signaling.reach(.cable(port: 1), pairing: false), .seconds(5))
+        XCTAssertLessThanOrEqual(Signaling.reach(.network, pairing: false), .seconds(6))
+        XCTAssertEqual(Signaling.reach(.network, pairing: true), .seconds(20))
+    }
+
     func testAnnexBUnits() {
         let stream = Data([0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 4, 5])
         XCTAssertEqual(H264.units(stream), [Data([0x67, 1, 2]), Data([0x68, 3]), Data([0x65, 4, 5])])
@@ -95,6 +115,41 @@ final class CableTests: XCTestCase {
         try await send(pc, Data("pong".utf8))
         let downstream = try await receive(client, 4)
         XCTAssertEqual(downstream, Data("pong".utf8))
+    }
+
+    /// The app's client may connect just before the PC has opened its tunnel, and the tunnel may be
+    /// replaced: neither shows as an unplugged cable.
+    @MainActor
+    func testBridgeRidesThroughAShortCut() async throws {
+        let bridge = CableBridge(tunnelPort: 47912)
+        bridge.start()
+        defer { bridge.stop() }
+        try await waitUntil("local port") { bridge.proxyPort != nil }
+
+        let port = try XCTUnwrap(bridge.proxyPort.flatMap { NWEndpoint.Port(rawValue: $0) })
+        let client = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+        defer { client.cancel() }
+        try await connect(client)
+        try await send(client, Data("ping".utf8))
+
+        let pc = NWConnection(host: "127.0.0.1", port: 47912, using: .tcp)
+        try await connect(pc)
+        try await send(pc, try preamble() + Data([0x0A]))
+        let upstream = try await receive(pc, 4)
+        XCTAssertEqual(upstream, Data("ping".utf8))
+        XCTAssertNotNil(bridge.peer)
+
+        pc.cancel()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertNotNil(bridge.peer, "a short cut is not an unplugged cable")
+        let next = NWConnection(host: "127.0.0.1", port: 47912, using: .tcp)
+        defer { next.cancel() }
+        try await connect(next)
+        try await send(next, try preamble() + Data([0x0A]))
+        try await Task.sleep(for: .milliseconds(2500))
+        XCTAssertNotNil(bridge.peer)
+        next.cancel()
+        try await waitUntil("real unplug") { bridge.peer == nil }
     }
 
     @MainActor

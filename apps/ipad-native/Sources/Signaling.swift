@@ -60,8 +60,8 @@ final class Signaling {
     private var sessionID = ""
     private var rotation: P256.Signing.PrivateKey?
     private var stopped = false
-    /// Sends run strictly one after another: the frame sequence numbers must stay in order.
-    private var outbox: Task<Void, Never>?
+    private var lastHeard = ContinuousClock.now
+    private var watch: Task<Void, Never>?
 
     init(pc: PC, route: Route) throws {
         var endpoint = try pc.endpoint()
@@ -85,8 +85,39 @@ final class Signaling {
         socket.maximumMessageSize = route.isCable ? 16 * 1024 * 1024 : 65536
     }
 
+    /// Time to reach the PC before another route is tried. A first pairing may have to wait for the
+    /// local network permission.
+    static func reach(_ route: Route, pairing: Bool) -> Duration {
+        pairing ? .seconds(20) : route.isCable ? .seconds(5) : .seconds(6)
+    }
+    /// The PC answers a ping every second over the cable: past this silence the link is dead.
+    static let silence = Duration.seconds(5)
+
+    /// Ends the connection when the PC does not answer, or stops talking.
+    private func supervise(pairing: Bool) {
+        let started = ContinuousClock.now
+        let limit = Self.reach(route, pairing: pairing)
+        watch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, !self.stopped else { return }
+                let phase = self.state.phase
+                let opening = phase == .hello || phase == .reveal || (phase == .secure && !pairing)
+                let unreachable = opening
+                    && started.duration(to: .now) > limit
+                let silent = self.route.isCable && phase == .ready
+                    && self.lastHeard.duration(to: .now) > Self.silence
+                if unreachable || silent {
+                    self.socket.cancel(with: .goingAway, reason: nil)
+                    return
+                }
+            }
+        }
+    }
+
     func cancel() {
         stopped = true
+        watch?.cancel()
         socket.cancel(with: .normalClosure, reason: nil)
         session.invalidateAndCancel()
         tx = nil
@@ -94,9 +125,14 @@ final class Signaling {
     }
 
     func close() async {
-        if state.phase == .ready {
-            enqueue(["t": "session.close"])
-            await outbox?.value
+        if state.phase == .ready, !stopped, let last = try? sealed(["t": "session.close"]) {
+            // Say goodbye, but never wait on a dead link.
+            let limit = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                if !Task.isCancelled { self?.cancel() }
+            }
+            try? await socket.send(.string(last))
+            limit.cancel()
         }
         cancel()
     }
@@ -120,7 +156,9 @@ final class Signaling {
     private func receive(binary: ((Data) -> Void)? = nil) async throws -> Message {
         while !stopped {
             let text: String
-            switch try await socket.receive() {
+            let incoming = try await socket.receive()
+            lastHeard = .now
+            switch incoming {
             case .string(let value): text = value
             case .data(let data):
                 guard route.isCable, state.phase == .ready, let rx, let binary else { throw WireError.malformed }
@@ -148,30 +186,34 @@ final class Signaling {
         throw CancellationError()
     }
 
-    private func chain(_ work: @escaping @MainActor (Signaling) async throws -> Void) {
-        let previous = outbox
-        outbox = Task { [weak self] in
-            await previous?.value
-            guard let self, !self.stopped else { return }
-            do { try await work(self) }
-            catch { self.socket.cancel(with: .goingAway, reason: nil) }
+    /// Hands one message to the socket, which keeps them in order: sealing and sending happen in the
+    /// same turn, so a pen sample never waits for the previous one to leave.
+    private func post(_ message: URLSessionWebSocketTask.Message) {
+        socket.send(message) { [socket] error in
+            if error != nil { socket.cancel(with: .goingAway, reason: nil) }
         }
     }
 
-    /// Queues one encrypted JSON message.
+    /// Sends one encrypted JSON message.
     func enqueue(_ message: Message) {
-        chain { signaling in try await signaling.transmit(message) }
+        guard !stopped else { return }
+        do {
+            let frame = try sealed(message)
+            let rekey = try rekeyIfNeeded()
+            post(.string(frame))
+            if let rekey { post(.string(String(decoding: rekey, as: UTF8.self))) }
+        } catch { socket.cancel(with: .goingAway, reason: nil) }
     }
 
-    /// Queues one encrypted binary message (cable input and frame acknowledgements).
+    /// Sends one encrypted binary message (cable input and frame acknowledgements).
     func sendBinary(_ data: Data) {
-        chain { signaling in
-            guard let tx = signaling.tx else { return }
+        guard !stopped, let tx else { return }
+        do {
             let frame = try tx.sealBinary(data)
-            let rekey = try signaling.rekeyIfNeeded()
-            try await signaling.socket.send(.data(frame))
-            if let rekey { try await signaling.write(rekey) }
-        }
+            let rekey = try rekeyIfNeeded()
+            post(.data(frame))
+            if let rekey { post(.string(String(decoding: rekey, as: UTF8.self))) }
+        } catch { socket.cancel(with: .goingAway, reason: nil) }
     }
 
     private func rekeyIfNeeded() throws -> Data? {
@@ -185,12 +227,11 @@ final class Signaling {
         return try JSONEncoder().encode(frame)
     }
 
-    private func transmit(_ message: Message) async throws {
+    private func sealed(_ message: Message) throws -> String {
         guard let tx else { throw SignalError("protocol") }
         let frame = try JSONEncoder().encode(tx.seal(JSONSerialization.data(withJSONObject: message)))
-        let rekey = try rekeyIfNeeded()
-        try await write(frame)
-        if let rekey { try await write(rekey) }
+        guard frame.count <= 65536 else { throw WireError.size }
+        return String(decoding: frame, as: UTF8.self)
     }
 
     func offer(_ message: Message) throws {
@@ -221,6 +262,7 @@ final class Signaling {
         let pub = key.publicKey.x963Representation
         let device = Identity.id(pub)
         socket.resume()
+        supervise(pairing: proof != nil)
         let hello = try await receive()
         guard hello["v"] as? Int == 1 else { throw SignalError("version") }
         let agent = try hello.bytes("agentPub", 65)

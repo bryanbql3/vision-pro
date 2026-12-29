@@ -215,7 +215,7 @@ pub(crate) struct State {
     /// Process of the foreground application, and what its add-on last reported.
     app_pid: Option<u32>,
     last_context: Option<crate::bridge::AppState>,
-    rtt_ms: Option<f32>,
+    pub(crate) rtt_ms: Option<f32>,
     pub(crate) sent_bytes: (u64, Instant, u32),
     pub(crate) pending_control: Vec<String>,
 }

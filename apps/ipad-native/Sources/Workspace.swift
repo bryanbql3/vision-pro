@@ -226,7 +226,7 @@ private struct HomeView: View {
         let state: String
         if connected { state = localized("Connecté", "Connected") }
         else if model.busy { state = localized("Connexion…", "Connecting…") }
-        else if peer == nil { state = localized("Non branché", "Not plugged in") }
+        else if peer == nil { state = localized("En attente du PC", "Waiting for the PC") }
         else { state = paired ? localized("Prêt", "Ready") : localized("À jumeler", "Not paired yet") }
 
         return HStack(spacing: 16) {
@@ -643,7 +643,9 @@ private struct SessionView: View {
     let session: LiveSession
     let home: () -> Void
     @StateObject private var controller: InputController
-    @State private var shown = true
+    @AppStorage("toolbarShown") private var shown = true
+    /// The handle left behind by the hidden toolbar is noticeable for a second, then all but vanishes.
+    @State private var glow = false
 
     init(session: LiveSession, home: @escaping () -> Void) {
         self.session = session
@@ -659,7 +661,10 @@ private struct SessionView: View {
             .background(.black)
             .ignoresSafeArea()
             .overlay(alignment: .top) { status }
-            .overlay(alignment: toolbarRight ? .trailing : .leading) { toolbar }
+            .overlay(alignment: toolbarRight ? .trailing : .leading) {
+                if shown { toolbar.transition(.move(edge: toolbarRight ? .trailing : .leading).combined(with: .opacity)) }
+                else { handle }
+            }
             .overlay { WheelView(controller: controller) }
             .animation(.snappy(duration: 0.18), value: controller.wheel == nil)
             .onAppear { controller.follow(model.detected, model.appContext) }
@@ -709,10 +714,11 @@ private struct SessionView: View {
 
     private var toolbar: some View {
         VStack(spacing: 6) {
-            key(shown ? "sidebar.left" : "ellipsis", localized("Outils", "Tools")) {
-                withAnimation(.smooth) { shown.toggle() }
+            key(toolbarRight ? "sidebar.right" : "sidebar.left", localized("Masquer", "Hide")) {
+                glow = true
+                withAnimation(.smooth) { shown = false }
             }
-            if shown {
+            Group {
                 key("house", localized("Accueil", "Home"), action: home)
                 key("circle.grid.cross", localized("Roue", "Wheel")) { controller.openWheel(at: nil) }
                     .disabled(controller.app == .other)
@@ -741,6 +747,24 @@ private struct SessionView: View {
         .padding(6)
         .glass(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .padding(10)
+    }
+
+    /// All that remains of the hidden toolbar: a sliver on the edge of the screen, almost invisible.
+    private var handle: some View {
+        Button { withAnimation(.smooth) { shown = true } } label: {
+            Capsule().fill(.white)
+                .frame(width: 4, height: 44)
+                .opacity(glow ? 0.5 : 0.06)
+                .padding(toolbarRight ? .trailing : .leading, 3)
+                .frame(width: 24, height: 88, alignment: toolbarRight ? .trailing : .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(localized("Outils", "Tools"))
+        .task {
+            try? await Task.sleep(for: .seconds(1))
+            withAnimation(.easeOut(duration: 0.6)) { glow = false }
+        }
     }
 
     private func latch(_ symbol: String, _ name: String, _ code: UInt16) -> some View {

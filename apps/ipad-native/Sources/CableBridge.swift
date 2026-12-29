@@ -20,6 +20,8 @@ final class CableBridge: ObservableObject {
     /// Tunnels that have not introduced themselves yet: nothing else keeps them alive.
     private var arriving: [Tunnel] = []
     private var idle: Tunnel?
+    /// The app's client, when it connects a moment before the PC has a tunnel ready.
+    private var waiting: NWConnection?
     private var active: [Tunnel] = []
     private let tunnelPort: UInt16
 
@@ -45,6 +47,8 @@ final class CableBridge: ObservableObject {
         arriving = []
         idle?.close()
         idle = nil
+        waiting?.cancel()
+        waiting = nil
         active.forEach { $0.close() }
         active = []
         peer = nil
@@ -52,7 +56,10 @@ final class CableBridge: ObservableObject {
 
     private func listen(on port: UInt16, exclusive: Bool = false,
                         handler: @escaping (NWConnection) -> Void) -> NWListener? {
-        let parameters = NWParameters.tcp
+        // Pen strokes and acknowledgements are tiny: never hold them back to fill a packet.
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let parameters = NWParameters(tls: nil, tcp: tcp)
         parameters.allowLocalEndpointReuse = !exclusive
         let endpoint = NWEndpoint.Port(rawValue: port) ?? .any
         // Loopback only: nothing on the Wi-Fi network can ever reach these ports.
@@ -95,40 +102,58 @@ final class CableBridge: ObservableObject {
                 tunnel?.close()
                 return
             }
+            // It may have closed while the introduction was on its way here.
+            guard self.arriving.contains(where: { $0 === tunnel }) else { return }
             self.arriving.removeAll { $0 === tunnel }
-            self.idle?.close()
-            self.idle = tunnel
+            if let client = self.waiting {
+                self.waiting = nil
+                self.active.append(tunnel)
+                tunnel.attach(client)
+            } else {
+                self.idle?.close()
+                self.idle = tunnel
+            }
             if self.peer != pc { self.peer = pc }
         }
     }
 
     private func lost(_ tunnel: Tunnel) {
-        if arriving.contains(where: { $0 === tunnel }) {
-            arriving.removeAll { $0 === tunnel }
-            return
-        }
+        arriving.removeAll { $0 === tunnel }
         active.removeAll { $0 === tunnel }
-        if idle === tunnel {
-            idle = nil
-            peer = nil
-        } else if idle == nil, active.isEmpty {
-            // The PC re-arms a tunnel within milliseconds unless the cable is gone.
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(2))
-                if let self, self.idle == nil, self.active.isEmpty { self.peer = nil }
-            }
+        if idle === tunnel { idle = nil }
+        guard idle == nil, active.isEmpty else { return }
+        // The PC re-arms a tunnel within a fraction of a second unless the cable is gone.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            if let self, self.idle == nil, self.active.isEmpty { self.peer = nil }
         }
     }
 
-    /// The app's WebSocket client: hand it the waiting tunnel.
+    /// The app's WebSocket client: hand it the armed tunnel, or the next one to arrive.
     private func bridge(_ client: NWConnection) {
-        guard let tunnel = idle else {
-            client.cancel()
+        if let tunnel = idle {
+            idle = nil
+            active.append(tunnel)
+            tunnel.attach(client)
             return
         }
-        idle = nil
-        active.append(tunnel)
-        tunnel.attach(client)
+        waiting?.cancel()
+        waiting = client
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, self.waiting === client else { return }
+            self.waiting = nil
+            client.cancel()
+        }
+    }
+
+    /// Returns as soon as this PC is on the cable, or once the limit has passed.
+    func wait(for pc: PC, upTo limit: Duration) async {
+        let end = ContinuousClock.now + limit
+        while !Task.isCancelled, ContinuousClock.now < end {
+            if peer?.id == pc.id, proxyPort != nil { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     /// Parses the PC introduction. Public values only: pairing still needs the code shown on the PC.
@@ -149,46 +174,45 @@ final class CableBridge: ObservableObject {
     }
 }
 
-/// One connection from the PC, and later the local client it is spliced to.
-@MainActor
-final class Tunnel {
+/// One connection from the PC, and later the local client it is spliced to. Everything runs on its
+/// own queue: video bytes must not wait for the interface.
+final class Tunnel: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.zaalis.visionpro.tunnel", qos: .userInteractive)
     private let remote: NWConnection
     private var local: NWConnection?
     private var closed = false
-    var onClose: ((Tunnel) -> Void)?
+    /// Set before `start`, called once on the main actor.
+    var onClose: (@MainActor (Tunnel) -> Void)?
 
     init(_ remote: NWConnection) {
         self.remote = remote
     }
 
-    func start(preambleLimit: Int, preamble: @escaping (Data) -> Void) {
+    func start(preambleLimit: Int, preamble: @escaping @MainActor (Data) -> Void) {
         remote.stateUpdateHandler = { [weak self] state in
-            Task { @MainActor in
-                switch state {
-                case .failed, .cancelled: self?.close()
-                default: break
-                }
+            switch state {
+            case .failed, .cancelled: self?.shut()
+            default: break
             }
         }
-        remote.start(queue: .main)
-        readPreamble(Data(), limit: preambleLimit, done: preamble)
+        remote.start(queue: queue)
+        queue.async { self.readPreamble(Data(), limit: preambleLimit, done: preamble) }
     }
 
-    private func readPreamble(_ buffer: Data, limit: Int, done: @escaping (Data) -> Void) {
+    private func readPreamble(_ received: Data, limit: Int, done: @escaping @MainActor (Data) -> Void) {
         remote.receive(minimumIncompleteLength: 1, maximumLength: limit) { [weak self] data, _, complete, error in
-            Task { @MainActor in
-                guard let self, !self.closed else { return }
-                var buffer = buffer
-                buffer.append(data ?? Data())
-                if let end = buffer.firstIndex(of: 0x0A) {
-                    // The PC sends nothing else until this app's client speaks first.
-                    done(Data(buffer[buffer.startIndex..<end]))
-                    self.pump(self.remote, into: nil)
-                    return
-                }
-                guard error == nil, !complete, buffer.count < limit else { return self.close() }
-                self.readPreamble(buffer, limit: limit, done: done)
+            guard let self, !self.closed else { return }
+            var buffer = received
+            buffer.append(data ?? Data())
+            if let end = buffer.firstIndex(of: 0x0A) {
+                // The PC sends nothing else until this app's client speaks first.
+                let line = Data(buffer[buffer.startIndex..<end])
+                DispatchQueue.main.async { MainActor.assumeIsolated { done(line) } }
+                self.pump(self.remote, into: nil)
+                return
             }
+            guard error == nil, !complete, buffer.count < limit else { return self.shut() }
+            self.readPreamble(buffer, limit: limit, done: done)
         }
     }
 
@@ -196,43 +220,44 @@ final class Tunnel {
     /// bytes that arrive once a client is attached are forwarded to it.
     private func pump(_ source: NWConnection, into destination: NWConnection?) {
         source.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] data, _, complete, error in
-            Task { @MainActor in
-                guard let self, !self.closed else { return }
-                let target = destination ?? self.local
-                if let data, !data.isEmpty {
-                    guard let target else { return self.close() }
-                    target.send(content: data, completion: .contentProcessed { [weak self] failure in
-                        Task { @MainActor in
-                            guard let self, !self.closed else { return }
-                            if failure != nil || complete || error != nil { return self.close() }
-                            self.pump(source, into: destination)
-                        }
-                    })
-                } else if complete || error != nil {
-                    self.close()
-                } else {
+            guard let self, !self.closed else { return }
+            if let data, !data.isEmpty {
+                guard let target = destination ?? self.local else { return self.shut() }
+                target.send(content: data, completion: .contentProcessed { [weak self] failure in
+                    guard let self, !self.closed else { return }
+                    if failure != nil || complete || error != nil { return self.shut() }
                     self.pump(source, into: destination)
-                }
+                })
+            } else if complete || error != nil {
+                self.shut()
+            } else {
+                self.pump(source, into: destination)
             }
         }
     }
 
     func attach(_ client: NWConnection) {
-        local = client
-        client.stateUpdateHandler = { [weak self] state in
-            Task { @MainActor in
-                if case .failed = state { self?.close() }
+        queue.async {
+            guard !self.closed else { return client.cancel() }
+            self.local = client
+            client.stateUpdateHandler = { [weak self] state in
+                if case .failed = state { self?.shut() }
             }
+            client.start(queue: self.queue)
+            self.pump(client, into: self.remote)
         }
-        client.start(queue: .main)
-        pump(client, into: remote)
     }
 
     func close() {
+        queue.async { self.shut() }
+    }
+
+    /// Only ever called on `queue`.
+    private func shut() {
         guard !closed else { return }
         closed = true
         remote.cancel()
         local?.cancel()
-        onClose?(self)
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.onClose?(self) } }
     }
 }

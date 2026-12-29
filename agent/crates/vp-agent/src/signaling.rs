@@ -28,6 +28,9 @@ use tokio::time::{timeout, Instant};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_FRAME: usize = 96 * 1024;
+/// A cable session hears from the iPad at least once a second. Past this silence, or when a frame
+/// cannot leave for as long, the tunnel is dead even if nobody closed it.
+const CABLE_SILENCE: Duration = Duration::from_secs(6);
 
 /// How the iPad reached this PC. Relayed sessions come from the Internet: pairing always needs
 /// a code or QR proof, and media goes through the relay's TURN service.
@@ -765,12 +768,15 @@ async fn run_session<T: SignalTransport>(
         let mut media: Option<Box<dyn MediaHandle>> = None;
         let mut cable_out: Option<mpsc::Receiver<CableOut>> = None;
         let deadline = Instant::now() + max_duration;
+        let mut last_heard = Instant::now();
         let reason = loop {
             tokio::select! {
                 out = next_cable_out(&mut cable_out) => {
                     match out {
                         Some(out) => {
-                            if send_cable(transport, &mut channel, out).await.is_err() {
+                            let sent = timeout(CABLE_SILENCE, send_cable(transport, &mut channel, out)).await;
+                            if !matches!(sent, Ok(Ok(()))) {
+                                tracing::warn!("cable: the iPad stopped reading");
                                 break EndReason::Stopped;
                             }
                         }
@@ -779,6 +785,7 @@ async fn run_session<T: SignalTransport>(
                     }
                 }
                 incoming = transport.recv() => {
+                    last_heard = Instant::now();
                     let text = match incoming {
                         Some(Ok(Wire::Text(text))) => text,
                         Some(Ok(Wire::Binary(data))) => {
@@ -953,6 +960,10 @@ async fn run_session<T: SignalTransport>(
                     }
                     None => break EndReason::Shutdown,
                 },
+                _ = tokio::time::sleep_until(last_heard + CABLE_SILENCE), if cable_out.is_some() => {
+                    tracing::warn!("cable: no news from the iPad");
+                    break EndReason::Stopped;
+                }
                 _ = tokio::time::sleep_until(deadline) => break EndReason::Expired,
             }
         };
@@ -960,7 +971,8 @@ async fn run_session<T: SignalTransport>(
         if let Some(mut handle) = media.take() {
             stop_media(&mut handle);
         }
-        let _ = send_secure(transport, &mut channel, json!({ "t": "session.end", "reason": reason.as_str() })).await;
+        let end = json!({ "t": "session.end", "reason": reason.as_str() });
+        let _ = timeout(Duration::from_secs(1), send_secure(transport, &mut channel, end)).await;
         Ok::<EndReason, Abort>(reason)
     }
     .await;

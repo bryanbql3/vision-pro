@@ -62,6 +62,7 @@ impl InjectorHandle {
         let thread = std::thread::Builder::new()
             .name("vp-input".into())
             .spawn(move || {
+                super::system::prioritize_thread();
                 let mut injector = Injector::new(display, policy);
                 injector.run(receiver);
             })

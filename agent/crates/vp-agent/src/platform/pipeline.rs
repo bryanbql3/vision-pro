@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 const IDLE_REFRESH: Duration = Duration::from_millis(500);
 /// How often a hardware encoder is polled while one of its frames is still in flight.
-const OUTPUT_POLL: Duration = Duration::from_millis(3);
+const OUTPUT_POLL: Duration = Duration::from_millis(1);
 
 pub struct PipelineConfig {
     pub codec: CodecId,
@@ -138,6 +138,8 @@ pub fn spawn(
         .spawn(move || {
             mf_encoder::com_init_thread();
             mf_encoder::ensure_media_foundation();
+            super::system::prioritize_thread();
+            let _timers = super::system::PreciseTimers::acquire();
             let _wake = config.prevent_sleep.then(super::system::WakeLock::acquire);
             if config.pictureless {
                 map_only(config, video, events, commands, display_rect);

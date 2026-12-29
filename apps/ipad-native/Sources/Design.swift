@@ -28,7 +28,7 @@ enum Translations {
     Retour|Atrás|Zurück
     Câble USB|Cable USB|USB-Kabel
     Wi‑Fi local|Wi‑Fi local|Lokales WLAN
-    Non branché|Sin conectar|Nicht angeschlossen
+    En attente du PC|Esperando al PC|Warten auf den PC
     Prêt|Listo|Bereit
     À jumeler|Por vincular|Nicht gekoppelt
     Connecté|Conectado|Verbunden

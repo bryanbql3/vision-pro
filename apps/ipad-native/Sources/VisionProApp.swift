@@ -50,6 +50,18 @@ enum ConnectionPreference: String, CaseIterable, Identifiable {
     }
 }
 
+/// What to do when a PC shows up on the cable.
+enum CableArrival: Equatable {
+    case ignore, open, move
+
+    /// `route` is the one in use or being tried for the PC being opened (`target`).
+    static func decide(peer: String, target: String?, route: Route?, pairing: Bool, automatic: Bool) -> CableArrival {
+        guard let target else { return automatic ? .open : .ignore }
+        // A Wi-Fi session, or a Wi-Fi attempt still looking for the PC, gives way to the cable.
+        return target == peer && route == .network && !pairing ? .move : .ignore
+    }
+}
+
 /// The picture currently on screen and the way input goes back.
 struct LiveSession: Identifiable {
     let id = UUID()
@@ -103,6 +115,10 @@ final class ClientModel: ObservableObject {
     private var stream: Stream?
     private var cableStream: CableStream?
     private var resume: PC?
+    /// The PC being opened, and the route in use or being tried.
+    private var target: PC?
+    private var route: Route?
+    private var pairing = false
     private var peers: AnyCancellable?
 
     init() {
@@ -129,39 +145,55 @@ final class ClientModel: ObservableObject {
     private func cableChanged(_ peer: PC?) {
         guard let peer, ConnectionPreference.current != .wifi, computers.contains(where: { $0.id == peer.id })
         else { return }
-        if active?.id == peer.id, media != nil, media?.cable == nil {
-            // Move the running Wi-Fi session onto the cable.
-            connect(peer, keepingScreen: true)
-        } else if attempt == nil, UserDefaults.standard.object(forKey: "autoConnect") as? Bool ?? true {
-            connect(peer)
+        let automatic = UserDefaults.standard.object(forKey: "autoConnect") as? Bool ?? true
+        switch CableArrival.decide(peer: peer.id, target: target?.id, route: route, pairing: pairing, automatic: automatic) {
+        case .ignore: break
+        case .open: connect(peer)
+        case .move: connect(peer, keepingScreen: inSession)
         }
+    }
+
+    /// The PC last reached by cable: its cable is waited for before trying Wi-Fi.
+    private var cabled: String? {
+        get { UserDefaults.standard.string(forKey: "cabledPC") }
+        set { UserDefaults.standard.set(newValue, forKey: "cabledPC") }
     }
 
     func connect(_ pc: PC, proof: PairProof? = nil, keepingScreen: Bool = false) {
         disconnect(keepingScreen: keepingScreen)
         busy = true
         error = nil
+        target = pc
+        pairing = proof != nil && !computers.contains { $0.id == pc.id }
         attempt = Task { [weak self] in
             await self?.run(pc, proof: proof)
         }
     }
 
     private func run(_ pc: PC, proof: PairProof?) async {
-        var retries = 0
         var failure: Error?
+        /// When the running session broke; it is given 25 seconds to come back.
+        var broken: Date?
         while !Task.isCancelled {
             busy = true
+            route = nil
+            let preference = ConnectionPreference.current
+            if preference == .cable || preference == .auto && cabled == pc.id {
+                // Back from the background, or after a cut, the PC needs a moment to open its tunnel.
+                await cable.wait(for: pc, upTo: .milliseconds(2500))
+                if Task.isCancelled { return }
+            }
             let port = cable.peer?.id == pc.id ? cable.proxyPort : nil
-            let routes = ConnectionPreference.current.routes(cable: port)
             var outcome = Outcome.unreachable(SignalError("cable"))
-            for route in routes {
+            for next in preference.routes(cable: port) {
                 // A PC this iPad already knows is opened with its key, never paired again.
                 let known = computers.contains { $0.id == pc.id }
                 let started = Date()
-                outcome = await session(pc, route: route, proof: known ? nil : proof)
-                if Date().timeIntervalSince(started) > 10 { retries = 0 }
+                route = next
+                outcome = await session(pc, route: next, proof: known ? nil : proof)
                 if Task.isCancelled { return }
                 if case .unreachable = outcome { continue }
+                if Date().timeIntervalSince(started) > 10 { broken = nil }
                 break
             }
             switch outcome {
@@ -169,25 +201,21 @@ final class ClientModel: ObservableObject {
                 failure = SignalError("network")
             case .finished(let reason):
                 if ["expired", "revoked"].contains(reason) { failure = SignalError(reason) }
+                else { failure = nil }
                 finish(failure)
                 return
             case .dropped:
                 failure = SignalError("network")
             case .unreachable(let error):
-                // While a running session reconnects, the network may need a moment.
-                if inSession, retries < 3 {
-                    failure = error
-                } else {
-                    finish(error)
-                    return
-                }
+                failure = error
             case .rejected(let error):
                 finish(error)
                 return
             }
-            retries += 1
-            if retries > 3 || !inSession { break }
-            try? await Task.sleep(for: .milliseconds(400 * retries))
+            let since = broken ?? Date()
+            broken = since
+            if !inSession || Date().timeIntervalSince(since) > 25 { break }
+            try? await Task.sleep(for: .milliseconds(250))
         }
         if !Task.isCancelled { finish(failure) }
     }
@@ -196,6 +224,9 @@ final class ClientModel: ObservableObject {
         if let failure { report(failure) }
         attempt = nil
         signal = nil
+        target = nil
+        route = nil
+        pairing = false
         active = nil
         pending = nil
         busy = false
@@ -220,7 +251,8 @@ final class ClientModel: ObservableObject {
         } catch let refusal as SignalError {
             return .rejected(refusal)
         } catch let refusal as WireError {
-            return .rejected(refusal)
+            // A damaged frame in a running session only calls for a new one.
+            return ready ? .dropped : .rejected(refusal)
         } catch {
             return ready ? .dropped : .unreachable(error)
         }
@@ -229,11 +261,14 @@ final class ClientModel: ObservableObject {
     private func handle(_ event: Signaling.Event, _ connection: Signaling, _ pc: PC) {
         switch event {
         case .pending(let sas, _): pending = sas
-        case .paired: pending = nil
+        case .paired:
+            pending = nil
+            pairing = false
         case .ready(let allowed):
             WheelStore.selectPC(pc.fingerprint)
             active = pc
             busy = false
+            if connection.route.isCable { cabled = pc.id } else if cabled == pc.id { cabled = nil }
             computers = (try? Vault.computers()) ?? [pc]
             begin(connection, allowed: allowed)
         case .answer(let sdp, let size):
@@ -389,6 +424,9 @@ final class ClientModel: ObservableObject {
             Task { await signal.close() }
         }
         signal = nil
+        target = nil
+        route = nil
+        pairing = false
         active = nil
         pending = nil
         busy = false

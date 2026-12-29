@@ -5,8 +5,13 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Power::{
     SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
 };
+use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetCurrentThread, OpenProcess, ProcessPowerThrottling,
+    QueryFullProcessImageNameW, SetProcessInformation, SetThreadPriority, PROCESS_NAME_WIN32,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+    PROCESS_QUERY_LIMITED_INFORMATION, THREAD_PRIORITY_HIGHEST,
 };
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -98,5 +103,46 @@ impl Drop for WakeLock {
         unsafe {
             SetThreadExecutionState(ES_CONTINUOUS);
         }
+    }
+}
+
+/// Precise 1 ms timers while held. By default Windows wakes a waiting thread up to 15.6 ms late,
+/// and slows down programs whose window is hidden: both would show as lag on the iPad.
+pub struct PreciseTimers;
+
+impl PreciseTimers {
+    pub fn acquire() -> PreciseTimers {
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+                | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            // Zero: neither kind of throttling applies to this process.
+            StateMask: 0,
+        };
+        unsafe {
+            let _ = SetProcessInformation(
+                GetCurrentProcess(),
+                ProcessPowerThrottling,
+                std::ptr::from_ref(&state).cast(),
+                std::mem::size_of_val(&state) as u32,
+            );
+            timeBeginPeriod(1);
+        }
+        PreciseTimers
+    }
+}
+
+impl Drop for PreciseTimers {
+    fn drop(&mut self) {
+        unsafe {
+            timeEndPeriod(1);
+        }
+    }
+}
+
+/// Keeps the calling thread responsive while a 3D application uses every processor core.
+pub fn prioritize_thread() {
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
 }

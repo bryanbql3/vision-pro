@@ -6,21 +6,27 @@ import SwiftUI
 enum H264 {
     /// Splits an access unit at its start codes.
     static func units(_ data: Data) -> [Data] {
-        let bytes = [UInt8](data)
-        var starts: [(code: Int, body: Int)] = []
-        var index = 0
-        while index + 2 < bytes.count {
-            if bytes[index] == 0, bytes[index + 1] == 0, bytes[index + 2] == 1 {
-                let code = index > 0 && bytes[index - 1] == 0 ? index - 1 : index
-                starts.append((code, index + 3))
-                index += 3
-            } else {
-                index += 1
+        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> [Data] in
+            var starts: [(code: Int, body: Int)] = []
+            var index = 2
+            // The third byte of a start code is 1: anything larger rules out three positions at once.
+            while index < bytes.count {
+                let byte = bytes[index]
+                if byte > 1 {
+                    index += 3
+                } else if byte == 1 {
+                    if bytes[index - 1] == 0, bytes[index - 2] == 0 {
+                        starts.append((index > 2 && bytes[index - 3] == 0 ? index - 3 : index - 2, index + 1))
+                    }
+                    index += 3
+                } else {
+                    index += 1
+                }
             }
-        }
-        return starts.enumerated().compactMap { position, start in
-            let end = position + 1 < starts.count ? starts[position + 1].code : bytes.count
-            return end > start.body ? Data(bytes[start.body..<end]) : nil
+            return starts.enumerated().compactMap { position, start in
+                let end = position + 1 < starts.count ? starts[position + 1].code : bytes.count
+                return end > start.body ? Data(bytes[start.body..<end]) : nil
+            }
         }
     }
 
@@ -88,6 +94,7 @@ final class CableStream: MediaLink {
     private weak var signal: Signaling?
     private var format: CMVideoFormatDescription?
     private var waitingForKeyframe = true
+    private var asked = ContinuousClock.now
 
     init(allowed: Bool, signal: Signaling) {
         self.allowed = allowed
@@ -98,6 +105,7 @@ final class CableStream: MediaLink {
     /// Asks the PC to start encoding for this screen.
     func start() throws {
         waitingForKeyframe = true
+        asked = .now
         layer.sampleBufferRenderer.flush()
         try signal?.offer(StreamOffer.message(type: "cable.offer"))
     }
@@ -146,17 +154,25 @@ final class CableStream: MediaLink {
             }
         }
         if let sps, let pps, let next = H264.format(sps: sps, pps: pps) { format = next }
-        if waitingForKeyframe && !keyframe { return }
         let renderer = layer.sampleBufferRenderer
         if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
             renderer.flush()
+            if !waitingForKeyframe && !keyframe { askKeyframe() }
             waitingForKeyframe = true
-            command(["t": "keyframe"])
+        }
+        if waitingForKeyframe && !keyframe {
+            // The request or its answer may have been lost: the picture must not stay frozen.
+            if asked.duration(to: .now) > .milliseconds(500) { askKeyframe() }
             return
         }
         guard let format, let sample = H264.sample(picture, format: format) else { return }
         waitingForKeyframe = false
         renderer.enqueue(sample)
+    }
+
+    private func askKeyframe() {
+        asked = .now
+        command(["t": "keyframe"])
     }
 
     func close() {

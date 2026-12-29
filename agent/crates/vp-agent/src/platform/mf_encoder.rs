@@ -214,7 +214,12 @@ impl MfEncoder {
     ) -> anyhow::Result<MfEncoder> {
         ensure_media_foundation();
         let activates = Activates::find(codec);
-        let candidates: Vec<&IMFActivate> = activates
+        // An encoder of another GPU can be listed first and refuse: trying it again at every
+        // reconnection would delay the picture.
+        static WORKING: parking_lot::Mutex<Vec<(CodecId, String)>> =
+            parking_lot::Mutex::new(Vec::new());
+        let known = WORKING.lock().clone();
+        let mut candidates: Vec<&IMFActivate> = activates
             .iter()
             .filter(|a| adapter_luid(a).is_none_or(|l| l == gpu.luid))
             .collect();
@@ -224,6 +229,7 @@ impl MfEncoder {
             codec.display(),
             gpu.name
         );
+        candidates.sort_by_key(|a| !known.contains(&(codec, friendly_name(a))));
         let mut last_error = None;
         for activate in candidates {
             match unsafe {
@@ -238,7 +244,14 @@ impl MfEncoder {
                     low_latency_quality,
                 )
             } {
-                Ok(encoder) => return Ok(encoder),
+                Ok(encoder) => {
+                    let entry = (codec, encoder.name.clone());
+                    let mut working = WORKING.lock();
+                    if !working.contains(&entry) {
+                        working.push(entry);
+                    }
+                    return Ok(encoder);
+                }
                 Err(error) => {
                     tracing::warn!(%error, name = %friendly_name(activate), "hardware encoder rejected configuration");
                     last_error = Some(error);
