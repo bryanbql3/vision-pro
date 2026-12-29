@@ -14,7 +14,7 @@ private enum Page: Int, CaseIterable {
 }
 
 /// The screens reached from Settings and from the home tiles.
-private enum Route: Hashable, CaseIterable {
+private enum SettingRoute: Hashable, CaseIterable {
     case connection, ring, pencil, session, latency
 
     var title: String {
@@ -41,7 +41,7 @@ struct Workspace: View {
     @EnvironmentObject private var model: ClientModel
     @AppStorage("language") private var language = "fr"
     @State private var page = Page.home
-    @State private var path: [Route] = []
+    @State private var path: [SettingRoute] = []
     /// The remote screen can be left for the home screen while the session stays open.
     @State private var showingScreen = true
 
@@ -61,7 +61,7 @@ struct Workspace: View {
             }
             .id(language)
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: Route.self) { route in
+            .navigationDestination(for: SettingRoute.self) { route in
                 SubPage(route: route) { path = [] }
             }
         }
@@ -117,7 +117,7 @@ private struct PageTitle: View {
 }
 
 private struct SubPage: View {
-    let route: Route
+    let route: SettingRoute
     let back: () -> Void
 
     var body: some View {
@@ -161,7 +161,7 @@ private struct HomeView: View {
     let paused: Bool
     let addComputer: () -> Void
     let resume: () -> Void
-    let open: (Route) -> Void
+    let open: (SettingRoute) -> Void
     private let columns = [GridItem(.adaptive(minimum: 300), spacing: 14)]
 
     var body: some View {
@@ -189,8 +189,8 @@ private struct HomeView: View {
                     }
                     heading(localized("Outils", "Tools"))
                     LazyVGrid(columns: columns, spacing: 14) {
-                        tile(Route.ring.symbol, Route.ring.title) { open(.ring) }
-                        tile(Route.latency.symbol, Route.latency.title) { open(.latency) }
+                        tile(SettingRoute.ring.symbol, SettingRoute.ring.title) { open(.ring) }
+                        tile(SettingRoute.latency.symbol, SettingRoute.latency.title) { open(.latency) }
                     }
                 }
                 .frame(maxWidth: 940)
@@ -461,16 +461,16 @@ private struct SwitchRow: View {
 private struct SettingsView: View {
     @EnvironmentObject private var model: ClientModel
     @AppStorage("language") private var language = "fr"
-    let open: (Route) -> Void
+    let open: (SettingRoute) -> Void
 
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
                 PageTitle(text: localized("Réglages", "Settings"))
                 Group_ {
-                    ForEach(Route.allCases, id: \.self) { route in
+                    ForEach(SettingRoute.allCases, id: \.self) { route in
                         Button { open(route) } label: {
-                            SettingRow(title: route.title, symbol: route.symbol, last: route == Route.allCases.last) {
+                            SettingRow(title: route.title, symbol: route.symbol, last: route == SettingRoute.allCases.last) {
                                 Image(systemName: "chevron.right").foregroundStyle(Theme.muted)
                             }
                         }
