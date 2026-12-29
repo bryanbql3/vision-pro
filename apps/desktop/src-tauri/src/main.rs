@@ -191,13 +191,29 @@ fn set_ring(
     json(vp_agent::ring::edit(items).map_err(|error| error.to_string())?)
 }
 
+/// The installed app has no console: its log goes to `logs` in the data folder, one file a day,
+/// five days kept, so that a cut can be explained afterwards.
+fn start_log() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,str0m=warn".into());
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    let file = vp_agent::paths::ensure_data_dir().ok().and_then(|dir| {
+        tracing_appender::rolling::Builder::new()
+            .rotation(tracing_appender::rolling::Rotation::DAILY)
+            .filename_prefix("vision-pro")
+            .filename_suffix("log")
+            .max_log_files(5)
+            .build(dir.join("logs"))
+            .ok()
+    });
+    match file {
+        Some(file) => builder.with_ansi(false).with_writer(file).init(),
+        None => builder.init(),
+    }
+}
+
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,str0m=warn".into()),
-        )
-        .init();
+    start_log();
 
     let app = tauri::Builder::default()
         // The service owns a fixed LAN port. Letting a second desktop process

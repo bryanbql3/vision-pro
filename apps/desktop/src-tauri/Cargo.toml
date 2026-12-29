@@ -1,6 +1,6 @@
 [package]
 name = "vision-pro"
-version = "0.6.0"
+version = "0.7.0"
 description = "Vision-Pro Windows desktop agent"
 edition = "2021"
 license = "Proprietary"
@@ -17,6 +17,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2.3.4"
+tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 vp-agent = { path = "../../../agent/crates/vp-agent" }
 
