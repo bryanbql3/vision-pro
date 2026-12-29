@@ -137,6 +137,49 @@ async fn allow_usb_link(agent: tauri::State<'_, SharedAgent>, id: String) -> Res
 }
 
 #[tauri::command]
+fn enable_houdini() -> Result<(), String> {
+    use std::fs;
+    use std::io::Write;
+    let base = std::env::var_os("USERPROFILE").ok_or("Profil Windows absent")?;
+    let prefs = std::path::PathBuf::from(base).join("Documents/houdini22.0");
+    if !prefs.is_dir() {
+        return Err("Dossier de préférences Houdini 22 introuvable".into());
+    }
+    let root = prefs.join("vision-pro");
+    let scripts = root.join("python3.13libs");
+    let packages = prefs.join("packages");
+    fs::create_dir_all(&scripts).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&packages).map_err(|e| e.to_string())?;
+    let package = serde_json::json!({"path": root}).to_string();
+    for (path, body) in [
+        (scripts.join("uiready.py"), include_str!("../../../../agent/crates/vp-agent/assets/houdini_keys.py")),
+        (packages.join("vision-pro.json"), package.as_str()),
+    ] {
+        if fs::read_to_string(&path).as_deref().ok() == Some(body) {
+            continue;
+        }
+        fs::File::create_new(path).and_then(|mut file| file.write_all(body.as_bytes()))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn shortcut_snapshot(app: String) -> Option<serde_json::Value> {
+    let name = match app.as_str() {
+        "blender" => "blender-keys.json",
+        "houdini" => "houdini-keys.json",
+        _ => return None,
+    };
+    let path = vp_agent::bridge::directory().join(name);
+    let meta = path.metadata().ok()?;
+    if meta.len() > 8192 || meta.modified().ok()?.elapsed().ok()?.as_secs() > 30 {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+#[tauri::command]
 fn get_ring() -> Result<serde_json::Value, String> {
     json(vp_agent::ring::load())
 }
@@ -214,6 +257,8 @@ fn main() {
             emergency_disconnect,
             unlock_sources,
             allow_usb_link,
+            shortcut_snapshot,
+            enable_houdini,
             get_ring,
             set_ring,
         ])

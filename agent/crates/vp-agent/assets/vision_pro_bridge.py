@@ -144,10 +144,41 @@ def receive():
     apply(str(message.get("command", "")), str(message.get("value", "")))
 
 
+_last_scan = 0
+
+
+def export_shortcuts():
+    global _last_scan
+    if time.monotonic() - _last_scan < 5:
+        return
+    _last_scan = time.monotonic()
+    keymaps = bpy.context.window_manager.keyconfigs.user.keymaps
+    actions = {"transform.translate": 2, "transform.rotate": 4, "transform.resize": 6}
+    bindings = {}
+    for page, context in (("object", "Object Mode"), ("edit", "Mesh")):
+        view = keymaps.get(context) or keymaps.get("3D View")
+        if view is None:
+            continue
+        for item in view.keymap_items:
+            if item.idname not in actions or not item.active or item.value != "PRESS":
+                continue
+            if item.any or item.oskey or item.key_modifier != "NONE" or len(item.type) != 1:
+                continue
+            if "A" <= item.type <= "Z":
+                modifiers = [key for key, enabled in ((17, item.ctrl), (16, item.shift), (18, item.alt)) if enabled]
+                seat = "blender.%s.%d" % (page, actions[item.idname])
+                bindings.setdefault(seat, modifiers + [ord(item.type)])
+    path = os.path.join(FOLDER, "blender-keys.json")
+    with open(path + ".tmp", "w", encoding="utf-8") as output:
+        json.dump({"version": bpy.app.version_string, "bindings": bindings}, output)
+    os.replace(path + ".tmp", path)
+
+
 def tick():
     try:
         receive()
         publish()
+        export_shortcuts()
     except Exception as error:  # A failure must never stop the timer or disturb Blender.
         print("Vision-Pro bridge:", error)
     return 0.1

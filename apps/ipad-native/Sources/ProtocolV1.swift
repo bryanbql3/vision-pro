@@ -5,12 +5,11 @@ enum WireError: LocalizedError {
     case malformed, authentication, sequence, size
 
     var errorDescription: String? {
-        let french = UserDefaults.standard.string(forKey: "language") != "en"
         switch self {
-        case .malformed: return french ? "Données du protocole invalides." : "Invalid protocol data."
-        case .authentication: return french ? "Échec de l’authentification." : "Authentication failed."
-        case .sequence: return french ? "Trame répétée ou hors séquence." : "Repeated or out-of-order frame."
-        case .size: return french ? "Trame trop grande." : "Frame too large."
+        case .malformed: return localized("Données du protocole invalides.", "Invalid protocol data.")
+        case .authentication: return localized("Échec de l’authentification.", "Authentication failed.")
+        case .sequence: return localized("Trame répétée ou hors séquence.", "Repeated or out-of-order frame.")
+        case .size: return localized("Trame trop grande.", "Frame too large.")
         }
     }
 }

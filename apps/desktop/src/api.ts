@@ -50,10 +50,12 @@ let demoStatus: AgentStatus = { running: true, computerName: demoSettings.comput
   usb: { enabled: true, devices: [], links: [] } };
 
 
-export interface Ring { updated: number; items: Record<string, { label: string; keys: number[] }> }
+export interface Ring { updated: number; items: Record<string, { label: string; keys: number[]; use?: string }> }
 let demoRing: Ring = { updated: 0, items: {} };
 
 export const api = {
+  enableHoudini: () => invoke<void>('enable_houdini'),
+  shortcuts: (app: string) => isTauri ? invoke<{version: string; bindings: Record<string, number[]>} | null>('shortcut_snapshot', {app}) : Promise.resolve(null),
   ring: () => isTauri ? invoke<Ring>('get_ring') : Promise.resolve(demoRing),
   setRing: async (items: Ring['items']) => isTauri ? invoke<Ring>('set_ring', { items }) : (demoRing = { updated: Date.now(), items }),
   status: () => isTauri ? invoke<AgentStatus>('get_status') : Promise.resolve({ ...demoStatus }),

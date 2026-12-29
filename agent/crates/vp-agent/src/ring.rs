@@ -14,6 +14,18 @@ pub struct Shortcut {
     pub label: String,
     /// Windows virtual-key codes, modifiers first.
     pub keys: Vec<u16>,
+    /// Another seat of the iPad's catalogue (`"section.seat"` or `"menu:section"`) put in this one.
+    /// `keys` may then be empty.
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+fn plain(id: &str, extra: &[u8]) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_') || extra.contains(&b))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,14 +40,16 @@ pub struct Ring {
 
 impl Ring {
     pub fn valid(&self) -> bool {
-        self.items.len() <= MAX_ITEMS
+        self.updated <= 9_000_000_000_000
+            && self.items.len() <= MAX_ITEMS
             && self.items.iter().all(|(id, shortcut)| {
-                !id.is_empty()
-                    && id.len() <= MAX_ID
+                plain(id, b"")
+                    && shortcut.source.as_deref().is_none_or(|source| plain(source, b":"))
                     && !shortcut.label.is_empty()
                     && shortcut.label.chars().count() <= MAX_LABEL
                     && !shortcut.label.chars().any(char::is_control)
-                    && (1..=MAX_KEYS).contains(&shortcut.keys.len())
+                    && (shortcut.source.is_some() || !shortcut.keys.is_empty())
+                    && shortcut.keys.len() <= MAX_KEYS
                     && shortcut.keys.iter().all(|key| (8..=254).contains(key))
             })
     }
@@ -92,13 +106,27 @@ mod tests {
             Shortcut {
                 label: "Go".into(),
                 keys: vec![17, 87],
+                source: None,
             },
         );
         save_to(&dir, &ring).unwrap();
         assert_eq!(load_from(&dir), ring);
-        ring.items.get_mut("maya.object.2").unwrap().keys = vec![];
+        ring.updated = u64::MAX;
+        assert!(save_to(&dir, &ring).is_err());
+        ring.updated = 4;
+        for keys in [vec![0], vec![255], vec![17, 16, 18, 87, 90], vec![]] {
+            ring.items.get_mut("maya.object.2").unwrap().keys = keys;
+            assert!(save_to(&dir, &ring).is_err());
+        }
         assert!(save_to(&dir, &ring).is_err());
         assert_eq!(load_from(&dir).updated, 3);
+        // A seat replaced by a sub-menu needs no keys, and keeps its reference on disk.
+        let seat = ring.items.get_mut("maya.object.2").unwrap();
+        seat.source = Some("menu:maya.display".into());
+        save_to(&dir, &ring).unwrap();
+        assert_eq!(load_from(&dir), ring);
+        ring.items.get_mut("maya.object.2").unwrap().source = Some("../x y".into());
+        assert!(save_to(&dir, &ring).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -132,4 +132,29 @@ final class WheelTests: XCTestCase {
         XCTAssertEqual(page.items[2].action, .keys([[17, 87]]))
         UserDefaults.standard.removeObject(forKey: "ringDocument")
     }
+
+    func testAnySeatCanBecomeAnotherToolOrSubMenu() throws {
+        UserDefaults.standard.removeObject(forKey: "ringDocument")
+        let pc = "test-ring-pc"
+        defer { UserDefaults.standard.removeObject(forKey: "ringDocument." + pc) }
+        let menu = try XCTUnwrap(WheelCatalog.reference(app: .blender, linked: true))
+        let root = try XCTUnwrap(menu.pages["blender.object"])
+        let view = try XCTUnwrap(WheelCatalog.menus(in: menu).first { $0.id == "menu:blender.view" })
+        WheelStore.set(view.change, page: root.id, seat: 0, pc: pc)
+        let extrude = try XCTUnwrap(WheelCatalog.tools(in: menu).first { $0.item.label == "Extrude" })
+        WheelStore.set(extrude.change, page: root.id, seat: 3, pc: pc)
+        let page = WheelStore.applied(to: root, pc: pc)
+        XCTAssertEqual(page.items[0].opens, "blender.view")
+        XCTAssertNil(page.items[3].opens)
+        XCTAssertEqual(page.items[3].action, .keys([[69]]))
+        // What is sent to the PC is read back unchanged.
+        XCTAssertEqual(RingDocument(message: WheelStore.document(pc).message), WheelStore.document(pc))
+        WheelStore.set(nil, page: root.id, seat: 0, pc: pc)
+        XCTAssertEqual(WheelStore.applied(to: root, pc: pc).items[0], root.items[0])
+    }
+
+    func testAnEmptyShortcutNeedsAReference() {
+        let item: [String: Any] = ["label": "Test", "keys": [Int](), "use": "../x"]
+        XCTAssertNil(RingDocument(message: ["updated": 1, "items": ["maya.object.2": item]]))
+    }
 }

@@ -61,7 +61,7 @@ final class InputController: ObservableObject {
 
     var page: WheelPage? {
         guard let id = wheel?.path.last, let page = menu?.pages[id] else { return nil }
-        return WheelStore.applied(to: page)
+        return WheelStore.applied(to: page, linked: app != .blender || context != nil)
     }
 
     func follow(_ detected: CreativeApp?, _ context: AppContext?) {
