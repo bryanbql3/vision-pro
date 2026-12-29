@@ -87,7 +87,7 @@ final class Signaling {
 
     /// Time to reach the PC before another route is tried. A first pairing may have to wait for the
     /// local network permission.
-    static func reach(_ route: Route, pairing: Bool) -> Duration {
+    nonisolated static func reach(_ route: Route, pairing: Bool) -> Duration {
         pairing ? .seconds(20) : route.isCable ? .seconds(5) : .seconds(6)
     }
     /// The PC answers a ping every second over the cable: past this silence the link is dead.

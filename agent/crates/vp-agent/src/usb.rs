@@ -519,7 +519,7 @@ pub fn apply(core: &Arc<Core>, next: UsbStatus) {
         } else if device.kind == TabletKind::Android {
             " Activez le partage de connexion USB sur l’appareil pour diffuser par câble.".into()
         } else {
-            " Activez le Partage de connexion sur l’iPad pour diffuser par câble.".into()
+            " Ouvrez Vision-Pro sur l’iPad pour diffuser par câble.".into()
         };
         core.audit.record(
             Severity::Info,
