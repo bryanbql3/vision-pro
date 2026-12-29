@@ -657,6 +657,10 @@ pub(crate) fn handle_control(state: &mut State, data: &[u8]) {
         ControlToAgent::Keyframe {} => {
             let _ = state.ctx.pipeline.send(PipelineCommand::Keyframe);
         }
+        ControlToAgent::ClientLog { text } => {
+            let text: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
+            tracing::info!("iPad: {text}");
+        }
         ControlToAgent::AppWatch { enabled } => {
             state.app_watch = enabled && state.ctx.settings.input.detect_active_app;
             state.last_app = None;

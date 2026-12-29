@@ -61,6 +61,32 @@ final class CableTests: XCTestCase {
         XCTAssertTrue(H264.units(Data([1, 2, 3])).isEmpty)
     }
 
+    func testAStuckSurfaceIsNoticedAndGivenUp() {
+        let start = ContinuousClock.now
+        var backlog = FrameBacklog()
+        backlog.arrived(Data([1]), at: start)
+        backlog.arrived(Data([2]), at: start + .seconds(1))
+        XCTAssertFalse(backlog.stuck(at: start + .seconds(1), after: .milliseconds(1500)))
+        XCTAssertTrue(backlog.stuck(at: start + .seconds(2), after: .milliseconds(1500)))
+        XCTAssertTrue(backlog.shown(Data([1])))
+        XCTAssertFalse(backlog.stuck(at: start + .seconds(2), after: .milliseconds(1500)))
+        XCTAssertEqual(backlog.giveUp(), [Data([2])])
+        XCTAssertFalse(backlog.shown(Data([2])), "a late surface must not acknowledge twice")
+        XCTAssertFalse(backlog.stuck(at: start + .seconds(9), after: .milliseconds(1500)))
+    }
+
+    /// Frames are taken and acknowledged while the interface is completely blocked.
+    @MainActor
+    func testFramesGoOnWhileTheInterfaceIsBlocked() {
+        let screen = VideoScreen()
+        let handled = DispatchSemaphore(value: 0)
+        for _ in 0..<20 {
+            screen.show(Data([0, 0, 0, 1, 0x41, 1, 2]), isKeyframe: false, keyframe: {}, done: { handled.signal() })
+        }
+        // This holds the main thread: nothing below can be waiting for it.
+        for _ in 0..<20 { XCTAssertEqual(handled.wait(timeout: .now() + 3), .success) }
+    }
+
     func testBinaryFramesShareTheSequence() throws {
         let keys = SessionKeys(shared: SymmetricKey(data: Data(repeating: 3, count: 32)),
                                transcript: Data(repeating: 4, count: 32))

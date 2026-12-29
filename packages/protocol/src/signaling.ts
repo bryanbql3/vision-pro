@@ -249,6 +249,7 @@ export type ControlToAgent =
   | { t: 'ping'; id: number; t0: number }
   | { t: 'video.settings'; video: VideoSettings }
   | { t: 'display.select'; displayId: string }
+  | { t: 'client.log'; text: string }
   | { t: 'keyframe' }
   | { t: 'app.watch'; enabled: boolean };
 

@@ -13,9 +13,9 @@ const hash = (x: number, y: number) => {
   return value - Math.floor(value);
 };
 
-/** The horizon of characters of the iPad home screen. Still while `paused`, so that it never takes
- *  graphics time away from a running session. */
-export function Sky({ paused }: { paused: boolean }) {
+/** The horizon of characters of the iPad home screen. It moves for as long as the window is visible;
+ *  `calm` redraws it less often, to leave the graphics card to a running session. */
+export function Sky({ calm }: { calm: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
@@ -67,13 +67,13 @@ export function Sky({ paused }: { paused: boolean }) {
       }
     };
 
-    const still = paused || matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const clock = () => (performance.now() / 1000) % 3600;
     draw(clock());
     const observer = new ResizeObserver(() => draw(clock()));
     observer.observe(canvas);
-    const timer = still ? 0 : window.setInterval(() => { if (!document.hidden && document.hasFocus()) draw(clock()); }, 50);
+    const timer = still ? 0 : window.setInterval(() => { if (!document.hidden) draw(clock()); }, calm ? 80 : 50);
     return () => { observer.disconnect(); clearInterval(timer); };
-  }, [paused]);
+  }, [calm]);
   return <canvas ref={ref} className="sky" aria-hidden="true" />;
 }

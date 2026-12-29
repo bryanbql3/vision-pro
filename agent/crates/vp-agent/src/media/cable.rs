@@ -172,9 +172,11 @@ pub async fn run(
                 None => break,
             },
             _ = ticker.tick() => {
-                // A frame the iPad never acknowledged must not stall the picture forever.
+                // A frame the iPad never acknowledged must not stall the picture forever. One new
+                // frame is enough to find out: more would only queue behind a slow link.
                 if outstanding.load(Ordering::SeqCst) >= WINDOW && last_ack.elapsed() > ACK_TIMEOUT {
-                    outstanding.store(0, Ordering::SeqCst);
+                    tracing::warn!("cable: no acknowledgement for {:.1} s", last_ack.elapsed().as_secs_f32());
+                    outstanding.store(WINDOW - 1, Ordering::SeqCst);
                     last_ack = Instant::now();
                     let _ = state.ctx.pipeline.send(PipelineCommand::Keyframe);
                 }

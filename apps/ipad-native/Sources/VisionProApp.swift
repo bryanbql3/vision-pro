@@ -93,6 +93,8 @@ final class ClientModel: ObservableObject {
     @Published private(set) var media: LiveSession?
     /// True from the first picture until the user leaves or the connection is given up.
     @Published private(set) var inSession = false
+    /// The cable session is being reopened: the last picture stays on screen meanwhile.
+    @Published private(set) var recovering = false
     @Published private(set) var latency: Int?
     @Published private(set) var samples: [Int] = []
     func percentile(_ fraction: Double) -> String {
@@ -120,6 +122,8 @@ final class ClientModel: ObservableObject {
     private var route: Route?
     private var pairing = false
     private var peers: AnyCancellable?
+    /// Why the previous session broke, told to the PC once it is back.
+    private var cut: String?
 
     init() {
         peers = cable.$peer.removeDuplicates().sink { [weak self] peer in
@@ -172,7 +176,7 @@ final class ClientModel: ObservableObject {
 
     private func run(_ pc: PC, proof: PairProof?) async {
         var failure: Error?
-        /// When the running session broke; it is given 25 seconds to come back.
+        /// When the running session broke; it is given 25 seconds to come back, a minute on the cable.
         var broken: Date?
         while !Task.isCancelled {
             busy = true
@@ -214,7 +218,8 @@ final class ClientModel: ObservableObject {
             }
             let since = broken ?? Date()
             broken = since
-            if !inSession || Date().timeIntervalSince(since) > 25 { break }
+            let patience: TimeInterval = cable.peer?.id == pc.id ? 60 : 25
+            if !inSession || Date().timeIntervalSince(since) > patience { break }
             try? await Task.sleep(for: .milliseconds(250))
         }
         if !Task.isCancelled { finish(failure) }
@@ -222,6 +227,7 @@ final class ClientModel: ObservableObject {
 
     private func finish(_ failure: Error?) {
         if let failure { report(failure) }
+        endMedia()
         attempt = nil
         signal = nil
         target = nil
@@ -235,19 +241,22 @@ final class ClientModel: ObservableObject {
 
     private func session(_ pc: PC, route: Route, proof: PairProof?) async -> Outcome {
         var ready = false
-        var ended: String?
         do {
             let connection = try Signaling(pc: pc, route: route)
             signal = connection
             // A newer attempt may already own the screen by the time this one unwinds.
-            defer { if signal === connection { endMedia() } }
-            try await connection.run(proof: proof) { [weak self] event in
+            defer {
+                if signal === connection {
+                    if ready { cut = connection.reason ?? "connection closed" }
+                    pauseMedia()
+                }
+            }
+            let reason = try await connection.run(proof: proof) { [weak self] event in
                 guard let self, self.signal === connection else { return }
                 if case .ready = event { ready = true }
-                if case .ended(let reason) = event { ended = reason }
                 self.handle(event, connection, pc)
             }
-            return .finished(ended ?? "stopped")
+            return .finished(reason)
         } catch let refusal as SignalError {
             return .rejected(refusal)
         } catch let refusal as WireError {
@@ -277,26 +286,36 @@ final class ClientModel: ObservableObject {
         case .picture(let hidden): pictureless = hidden
         case .cableAnswer(let size):
             display = size
+            recovering = false
             if let cableStream {
                 show(LiveSession(link: cableStream, track: nil, cable: cableStream))
             }
-        case .video(let data): cableStream?.receive(data)
+        case .latency(let value): measured(value)
         case .control(let message): cableStream?.control(message)
         case .permission(let allowed):
             stream?.setAllowed(allowed)
             cableStream?.setAllowed(allowed)
-        case .ended: break
         }
     }
 
     private func begin(_ connection: Signaling, allowed: Bool) {
         do {
             if connection.route.isCable {
-                let media = CableStream(allowed: allowed, signal: connection)
+                let media: CableStream
+                if let cableStream {
+                    media = cableStream
+                    media.resume(on: connection, allowed: allowed)
+                } else {
+                    media = CableStream(allowed: allowed, signal: connection)
+                    cableStream = media
+                }
                 media.onControl = { [weak self] message in self?.received(message, connection) }
-                cableStream = media
                 try media.start()
+                if let cut { media.player.report("back after: \(cut)") }
+                cut = nil
             } else {
+                // From the cable to Wi-Fi: the held picture makes way for the new one.
+                if cableStream != nil { endMedia() }
                 let media = try Stream(allowed: allowed)
                 stream = media
                 media.onFailure = { [weak self] in self?.mediaFailure() }
@@ -327,6 +346,8 @@ final class ClientModel: ObservableObject {
         inSession = true
         UIApplication.shared.isIdleTimerDisabled = true
         pinger?.cancel()
+        // The cable connection measures itself.
+        guard session.cable == nil else { return }
         let link = session.link
         pinger = Task {
             var id = 0
@@ -345,10 +366,7 @@ final class ClientModel: ObservableObject {
             if let sent = message["t0"] as? Double {
                 let elapsed = Date().timeIntervalSince1970 * 1000 - sent
                 guard (0...60000).contains(elapsed) else { return }
-                let measurement = Int(elapsed.rounded())
-                latency = measurement
-                samples.append(measurement)
-                if samples.count > 300 { samples.removeFirst() }
+                measured(Int(elapsed.rounded()))
             }
         case "video.applied":
             if let size = try? Signaling.videoSize(message) {
@@ -368,6 +386,12 @@ final class ClientModel: ObservableObject {
             restartVideo()
         default: break
         }
+    }
+
+    private func measured(_ value: Int) {
+        latency = value
+        samples.append(value)
+        if samples.count > 300 { samples.removeFirst() }
     }
 
     /// An edit made on the iPad goes to the PC at once when a session is open.
@@ -398,7 +422,15 @@ final class ClientModel: ObservableObject {
         disconnect()
     }
 
+    /// The connection ended. On the cable the picture stays up while the session is reopened.
+    private func pauseMedia() {
+        guard inSession, cableStream != nil, media?.cable != nil else { return endMedia() }
+        recovering = true
+        latency = nil
+    }
+
     private func endMedia() {
+        recovering = false
         mediaTask?.cancel()
         mediaTask = nil
         pinger?.cancel()
@@ -416,6 +448,7 @@ final class ClientModel: ObservableObject {
     }
 
     func disconnect(keepingScreen: Bool = false) {
+        cut = nil
         let previous = attempt
         previous?.cancel()
         attempt = nil

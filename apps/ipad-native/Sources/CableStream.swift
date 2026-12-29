@@ -83,65 +83,45 @@ enum H264 {
     }
 }
 
-/// Video and input over the cable: frames arrive inside the encrypted session.
-@MainActor
-final class CableStream: MediaLink {
-    nonisolated static let videoHeader = 8
-    private(set) var allowed: Bool
-    var onCursor: ((Data) -> Void)?
-    var onControl: ((Message) -> Void)?
+/// One decoding surface. Everything but its creation happens on its own queue, never on the main thread.
+final class VideoScreen: @unchecked Sendable {
     let layer = AVSampleBufferDisplayLayer()
-    private weak var signal: Signaling?
+    private let renderer: AVSampleBufferVideoRenderer
+    private let queue = DispatchQueue(label: "com.zaalis.visionpro.video", qos: .userInteractive)
     private var format: CMVideoFormatDescription?
     private var waitingForKeyframe = true
     private var asked = ContinuousClock.now
+    private var refused = 0
 
-    init(allowed: Bool, signal: Signaling) {
-        self.allowed = allowed
-        self.signal = signal
+    @MainActor
+    init() {
+        renderer = layer.sampleBufferRenderer
         layer.videoGravity = .resizeAspect
     }
 
-    /// Asks the PC to start encoding for this screen.
-    func start() throws {
-        waitingForKeyframe = true
-        asked = .now
-        layer.sampleBufferRenderer.flush()
-        try signal?.offer(StreamOffer.message(type: "cable.offer"))
-    }
-
-    func input(_ data: Data, fast: Bool) {
-        guard allowed else { return }
-        signal?.sendBinary(Data([3]) + data)
-    }
-
-    func command(_ message: Message) {
-        signal?.enqueue(["t": "cable.control", "m": message])
-    }
-
-    func control(_ message: Message) {
-        if message["t"] as? String == "permission" { allowed = message["control"] as? Bool == true }
-        onControl?(message)
-    }
-
-    func setAllowed(_ value: Bool) { allowed = value }
-
-    /// One decrypted binary message from the PC.
-    func receive(_ message: Data) {
-        let data = Data(message)
-        switch data.first {
-        case 1 where data.count > Self.videoHeader:
-            show(data.subdata(in: Self.videoHeader..<data.count), keyframe: data[1] & 1 == 1)
-            // Acknowledge even a skipped frame, or the PC would stop sending.
-            signal?.sendBinary(Data([4]) + data.subdata(in: 4..<8))
-        case 2:
-            onCursor?(data.subdata(in: 1..<data.count))
-        default:
-            break
+    /// Shows one access unit. `keyframe` is called when the decoder needs a new starting point,
+    /// `done` once this frame has been handed over or skipped.
+    func show(_ unit: Data, isKeyframe: Bool, keyframe: @escaping () -> Void, done: @escaping () -> Void) {
+        queue.async {
+            self.decode(unit, isKeyframe, keyframe)
+            done()
         }
     }
 
-    private func show(_ unit: Data, keyframe: Bool) {
+    /// Starts again at the next keyframe; the last picture stays on screen.
+    func restart() {
+        queue.async {
+            self.waitingForKeyframe = true
+            self.asked = .now
+            self.renderer.flush()
+        }
+    }
+
+    func clear() {
+        queue.async { self.renderer.flush(removingDisplayedImage: true, completionHandler: nil) }
+    }
+
+    private func decode(_ unit: Data, _ isKeyframe: Bool, _ keyframe: () -> Void) {
         var picture: [Data] = []
         var sps: Data?
         var pps: Data?
@@ -154,15 +134,17 @@ final class CableStream: MediaLink {
             }
         }
         if let sps, let pps, let next = H264.format(sps: sps, pps: pps) { format = next }
-        let renderer = layer.sampleBufferRenderer
-        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+        // A decoder that keeps refusing frames has to be emptied, or they would pile up behind it.
+        refused = renderer.isReadyForMoreMediaData ? 0 : refused + 1
+        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding || refused > 30 {
+            refused = 0
             renderer.flush()
-            if !waitingForKeyframe && !keyframe { askKeyframe() }
+            if !waitingForKeyframe && !isKeyframe { ask(keyframe) }
             waitingForKeyframe = true
         }
-        if waitingForKeyframe && !keyframe {
+        if waitingForKeyframe && !isKeyframe {
             // The request or its answer may have been lost: the picture must not stay frozen.
-            if asked.duration(to: .now) > .milliseconds(500) { askKeyframe() }
+            if asked.duration(to: .now) > .milliseconds(500) { ask(keyframe) }
             return
         }
         guard let format, let sample = H264.sample(picture, format: format) else { return }
@@ -170,15 +152,239 @@ final class CableStream: MediaLink {
         renderer.enqueue(sample)
     }
 
-    private func askKeyframe() {
+    private func ask(_ keyframe: () -> Void) {
         asked = .now
-        command(["t": "keyframe"])
+        keyframe()
     }
+}
+
+/// Frames waiting to be shown, oldest first. Tells when a surface has stopped taking them.
+struct FrameBacklog {
+    private(set) var waiting: [(id: Data, since: ContinuousClock.Instant)] = []
+
+    mutating func arrived(_ id: Data, at now: ContinuousClock.Instant = .now) { waiting.append((id, now)) }
+
+    /// False when the frame was already given up.
+    mutating func shown(_ id: Data) -> Bool {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return false }
+        waiting.remove(at: index)
+        return true
+    }
+
+    func stuck(at now: ContinuousClock.Instant = .now, after limit: Duration) -> Bool {
+        waiting.first.map { $0.since.duration(to: now) > limit } ?? false
+    }
+
+    mutating func giveUp() -> [Data] {
+        defer { waiting = [] }
+        return waiting.map(\.id)
+    }
+}
+
+/// Takes the frames from the network thread to the screen and acknowledges them. The surface and the
+/// last picture survive a reconnection, and a surface that hangs is replaced by a new one.
+final class CablePlayer: @unchecked Sendable {
+    static let videoHeader = 8
+    private static let hang = Duration.milliseconds(1500)
+    private let lock = NSLock()
+    private var link: Signaling?
+    private var screen: VideoScreen
+    private var backlog = FrameBacklog()
+    private var cursor: Data?
+    private let clock = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+    private var beat: ContinuousClock.Instant?
+    private var warned = false
+    private var replacing = false
+    /// Both are set and called on the main actor.
+    @MainActor var onCursor: ((Data) -> Void)?
+    @MainActor var onScreen: ((VideoScreen) -> Void)?
+
+    @MainActor
+    init() {
+        screen = VideoScreen()
+        clock.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250))
+        clock.setEventHandler { [weak self] in self?.watch() }
+        clock.resume()
+    }
+
+    deinit { clock.cancel() }
+
+    var current: VideoScreen { lock.withLock { screen } }
+
+    func bind(_ signal: Signaling) {
+        lock.withLock {
+            link = signal
+            _ = backlog.giveUp()
+        }
+        signal.onBinary { [weak self, weak signal] data in
+            guard let self, let signal else { return }
+            self.receive(data, from: signal)
+        }
+        current.restart()
+    }
+
+    /// Writes one line in the PC's log.
+    func report(_ text: String) {
+        lock.withLock { link }?.enqueue(["t": "cable.control", "m": ["t": "client.log", "text": text] as Message])
+    }
+
+    func close() {
+        clock.cancel()
+        lock.withLock { link = nil }
+        current.clear()
+    }
+
+    /// One decrypted binary message from the PC, on the network thread.
+    private func receive(_ message: Data, from signal: Signaling) {
+        let data = Data(message)
+        switch data.first {
+        case 1 where data.count > Self.videoHeader:
+            let id = data.subdata(in: 4..<8)
+            let target = lock.withLock { () -> VideoScreen in
+                backlog.arrived(id)
+                return screen
+            }
+            target.show(data.subdata(in: Self.videoHeader..<data.count), isKeyframe: data[1] & 1 == 1,
+                        keyframe: { [weak self] in self?.askKeyframe() },
+                        done: { [weak self, weak signal] in
+                // Acknowledge even a skipped frame, or the PC would stop sending.
+                guard let self, self.lock.withLock({ self.backlog.shown(id) }) else { return }
+                signal?.sendBinary(Data([4]) + id)
+            })
+        case 2:
+            // Only the latest position matters if the interface is late.
+            let first = lock.withLock { () -> Bool in
+                defer { cursor = data.subdata(in: 1..<data.count) }
+                return cursor == nil
+            }
+            guard first else { return }
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let latest = self.lock.withLock({ () -> Data? in
+                        defer { self.cursor = nil }
+                        return self.cursor
+                    }) else { return }
+                    self.onCursor?(latest)
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    private func askKeyframe() {
+        lock.withLock { link }?.enqueue(["t": "cable.control", "m": ["t": "keyframe"] as Message])
+    }
+
+    // MARK: Hangs
+
+    /// Four times a second: is the interface answering, and is the decoder taking frames?
+    private func watch() {
+        let now = ContinuousClock.now
+        var line: String?
+        let (send, replace) = lock.withLock { () -> (Bool, Bool) in
+            var send = false
+            if let beat {
+                if !warned, beat.duration(to: now) > .seconds(1) {
+                    warned = true
+                    line = "interface busy for more than 1 s"
+                }
+            } else {
+                beat = now
+                send = true
+            }
+            let replace = !replacing && backlog.stuck(at: now, after: Self.hang)
+            if replace { replacing = true }
+            return (send, replace)
+        }
+        if send {
+            DispatchQueue.main.async { [weak self] in self?.answered(now) }
+        }
+        if let line { report(line) }
+        if replace {
+            report("video surface stuck, replaced")
+            DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.replaceScreen() } }
+        }
+    }
+
+    private func answered(_ sent: ContinuousClock.Instant) {
+        let late = sent.duration(to: .now)
+        lock.withLock {
+            beat = nil
+            warned = false
+        }
+        if late > .milliseconds(400) {
+            let ms = late.components.seconds * 1000 + late.components.attoseconds / 1_000_000_000_000_000
+            // Off the main thread: it has just been late enough.
+            DispatchQueue.global().async { self.report("interface was busy for \(ms) ms") }
+        }
+    }
+
+    @MainActor
+    private func replaceScreen() {
+        let fresh = VideoScreen()
+        let (signal, lost) = lock.withLock { () -> (Signaling?, [Data]) in
+            screen = fresh
+            replacing = false
+            return (link, backlog.giveUp())
+        }
+        onScreen?(fresh)
+        for id in lost { signal?.sendBinary(Data([4]) + id) }
+        askKeyframe()
+    }
+}
+
+/// Video and input over the cable, as the interface sees them.
+@MainActor
+final class CableStream: MediaLink {
+    private(set) var allowed: Bool
+    var onCursor: ((Data) -> Void)? {
+        didSet { player.onCursor = onCursor }
+    }
+    var onControl: ((Message) -> Void)?
+    let player = CablePlayer()
+    private var signal: Signaling
+
+    init(allowed: Bool, signal: Signaling) {
+        self.allowed = allowed
+        self.signal = signal
+        player.bind(signal)
+    }
+
+    /// Goes on over a new connection, with the same surface and the last picture still on it.
+    func resume(on signal: Signaling, allowed: Bool) {
+        self.allowed = allowed
+        self.signal = signal
+        player.bind(signal)
+    }
+
+    /// Asks the PC to start encoding for this screen.
+    func start() throws {
+        player.current.restart()
+        try signal.offer(StreamOffer.message(type: "cable.offer"))
+    }
+
+    func input(_ data: Data, fast: Bool) {
+        guard allowed else { return }
+        signal.sendBinary(Data([3]) + data)
+    }
+
+    func command(_ message: Message) {
+        signal.enqueue(["t": "cable.control", "m": message])
+    }
+
+    func control(_ message: Message) {
+        if message["t"] as? String == "permission" { allowed = message["control"] as? Bool == true }
+        onControl?(message)
+    }
+
+    func setAllowed(_ value: Bool) { allowed = value }
 
     func close() {
         onCursor = nil
         onControl = nil
-        layer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        player.onScreen = nil
+        player.close()
     }
 }
 
@@ -186,7 +392,18 @@ struct CableVideoView: UIViewRepresentable {
     let stream: CableStream
 
     final class Host: UIView {
-        var video: CALayer?
+        private var video: CALayer?
+
+        func show(_ next: CALayer) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            next.frame = bounds
+            layer.addSublayer(next)
+            video?.removeFromSuperlayer()
+            video = next
+            CATransaction.commit()
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
             CATransaction.begin()
@@ -198,8 +415,8 @@ struct CableVideoView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> Host {
         let view = Host()
-        view.video = stream.layer
-        view.layer.addSublayer(stream.layer)
+        view.show(stream.player.current.layer)
+        stream.player.onScreen = { [weak view] screen in view?.show(screen.layer) }
         return view
     }
 

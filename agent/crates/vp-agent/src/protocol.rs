@@ -251,6 +251,9 @@ pub enum ControlToAgent {
     },
     #[serde(rename = "keyframe")]
     Keyframe {},
+    /// Something the iPad noticed about itself (a stall, a cut), for the PC's log.
+    #[serde(rename = "client.log")]
+    ClientLog { text: String },
     #[serde(rename = "app.watch")]
     AppWatch { enabled: bool },
     /// A choice made in the iPad's wheel, for the add-on of the foreground application.

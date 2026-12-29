@@ -622,16 +622,36 @@ private struct SessionScreen: View {
             Color.black.ignoresSafeArea()
             if let session = model.media {
                 SessionView(session: session, home: home).id(session.id)
+                if model.recovering { Reconnecting(after: .milliseconds(1500)) }
             } else {
-                VStack(spacing: 16) {
-                    ProgressView()
-                    Text(localized("Reconnexion…", "Reconnecting…"))
-                    Button(localized("Quitter", "Exit")) { model.disconnect() }
-                }
+                Reconnecting(after: .zero)
             }
         }
         .persistentSystemOverlays(.hidden)
         .statusBarHidden()
+    }
+}
+
+/// Shown over the last picture, and only when the connection takes more than a moment to return.
+private struct Reconnecting: View {
+    @EnvironmentObject private var model: ClientModel
+    let after: Duration
+    @State private var shown = false
+
+    var body: some View {
+        VStack(spacing: 16) {
+            ProgressView()
+            Text(localized("Reconnexion…", "Reconnecting…"))
+            Button(localized("Quitter", "Exit")) { model.disconnect() }
+        }
+        .padding(28)
+        .background(Color.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .opacity(shown ? 1 : 0)
+        .allowsHitTesting(shown)
+        .task {
+            try? await Task.sleep(for: after)
+            if !Task.isCancelled { shown = true }
+        }
     }
 }
 
@@ -673,6 +693,8 @@ private struct SessionView: View {
                 controller.closeWheel()
                 controller.release()
             }
+            // The PC let go of every key when the session broke.
+            .onChange(of: model.recovering) { _, value in if value { controller.release() } }
             .onChange(of: model.detected) { _, value in controller.follow(value, model.appContext) }
             .onChange(of: model.appContext) { _, value in controller.follow(model.detected, value) }
             .onChange(of: profile) { _, _ in controller.follow(model.detected, model.appContext) }

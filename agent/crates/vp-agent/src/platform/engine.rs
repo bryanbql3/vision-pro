@@ -20,6 +20,8 @@ use windows::Win32::Foundation::RECT;
 
 /// Automatic bitrate on the cable never goes below this: the link carries far more.
 const CABLE_FLOOR_KBPS: u32 = 40_000;
+/// Maximum quality: text stays sharp even while the page scrolls.
+const CABLE_BEST_KBPS: u32 = 80_000;
 
 pub struct WindowsMediaEngine {
     encoders: Mutex<Option<(Instant, Vec<EncoderCapability>)>>,
@@ -314,8 +316,12 @@ impl MediaEngine for WindowsMediaEngine {
         };
         let fps = codec::resolve_fps(&video, output.refresh_hz, request.display.refresh_hz);
         let mut kbps = codec::resolve_bitrate(&video, size, fps, choice.codec);
+        let floor_kbps = match video.profile {
+            crate::config::LatencyProfile::MaxQuality => CABLE_BEST_KBPS,
+            _ => CABLE_FLOOR_KBPS,
+        };
         if video.bitrate == BitrateMode::Auto {
-            kbps = kbps.max(CABLE_FLOOR_KBPS);
+            kbps = kbps.max(floor_kbps);
         }
 
         let display_rect: Arc<RwLock<RECT>> = Arc::new(RwLock::new(output.rect));
@@ -335,7 +341,7 @@ impl MediaEngine for WindowsMediaEngine {
                 display_id: Some(output.id.clone()),
                 prevent_sleep: settings.display.prevent_sleep,
                 initial_bitrate_kbps: u32::MAX,
-                floor_kbps: CABLE_FLOOR_KBPS,
+                floor_kbps,
                 outstanding: Some(outstanding.clone()),
                 pictureless,
             },

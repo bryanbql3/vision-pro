@@ -265,6 +265,14 @@ try {
   }
   console.log('✓ control messages and input travel through the cable');
 
+  ipad.sendJson({ t: 'cable.control', m: { t: 'client.log', text: 'interface was busy\nfor 900 ms' } });
+  while (!output.includes('iPad: interface was busyfor 900 ms')) {
+    const before = videos.length;
+    await read();
+    if (videos.length > before) ack(videos.at(-1)!);
+  }
+  console.log('✓ what the iPad notices reaches the log of the PC');
+
   // A drawing tablet without a picture: the PC still answers, maps input and sends no video.
   const offer = { t: 'cable.offer', video: { profile: 'low-latency', resolution: 'auto', fps: 'auto', bitrate: 'auto', codec: 'auto' }, display: { width: 2388, height: 1668, refreshHz: 120 } };
   answer = undefined;

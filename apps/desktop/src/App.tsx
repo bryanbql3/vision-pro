@@ -87,7 +87,7 @@ export function App() {
           {device && <DevicePage device={device} act={(action, value) => attempt(() => api.deviceAction(device.id, action, value))} onGone={() => setRoute(null)} />}
         </> : <>
           {tab === 'home' && <>
-            <Sky paused={status.sessions.length > 0} />
+            <Sky calm={status.sessions.length > 0} />
             <div className="hero"><h1>Vision Pro</h1></div>
             {status.error && <Notice text={status.error} />}
             {status.storeIntegrityWarning && <Notice text="Le registre des appareils est endommagé : chaque connexion doit être autorisée." />}

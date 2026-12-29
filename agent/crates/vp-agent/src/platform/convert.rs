@@ -1,8 +1,9 @@
-//! GPU color conversion and scaling (BGRA → NV12, BT.709 limited range) with the D3D11 video
-//! processor. Output textures rotate through a small pool because asynchronous hardware encoders
+//! GPU color conversion (BGRA → NV12, BT.709 limited range) with the D3D11 video processor, after a
+//! sharp resize when the sizes differ. Output textures rotate through a small pool because asynchronous hardware encoders
 //! may still hold the previous surface.
 
 use super::gpu::Gpu;
+use super::scaler::Scaler;
 use windows::core::Interface;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::{
@@ -25,6 +26,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 const POOL: usize = 4;
 
 pub struct Nv12Converter {
+    scaler: Option<Scaler>,
     video_context: ID3D11VideoContext,
     processor: ID3D11VideoProcessor,
     enumerator: ID3D11VideoProcessorEnumerator,
@@ -51,6 +53,19 @@ impl Nv12Converter {
         out_height: u32,
         fps: u32,
     ) -> windows::core::Result<Nv12Converter> {
+        let scaler = if (in_width, in_height) == (out_width, out_height) {
+            None
+        } else {
+            Scaler::new(gpu, (in_width, in_height), (out_width, out_height))
+                .inspect_err(|error| tracing::warn!(%error, "sharp resize unavailable"))
+                .ok()
+        };
+        // What the video processor receives: already at the output size after a sharp resize.
+        let (from_width, from_height) = if scaler.is_some() {
+            (out_width, out_height)
+        } else {
+            (in_width, in_height)
+        };
         unsafe {
             let video_device: ID3D11VideoDevice = gpu.device.cast()?;
             let video_context: ID3D11VideoContext = gpu.context.cast()?;
@@ -60,8 +75,8 @@ impl Nv12Converter {
                     Numerator: fps,
                     Denominator: 1,
                 },
-                InputWidth: in_width,
-                InputHeight: in_height,
+                InputWidth: from_width,
+                InputHeight: from_height,
                 OutputFrameRate: DXGI_RATIONAL {
                     Numerator: fps,
                     Denominator: 1,
@@ -82,8 +97,8 @@ impl Nv12Converter {
             let source = RECT {
                 left: 0,
                 top: 0,
-                right: in_width as i32,
-                bottom: in_height as i32,
+                right: from_width as i32,
+                bottom: from_height as i32,
             };
             let dest = RECT {
                 left: 0,
@@ -144,6 +159,7 @@ impl Nv12Converter {
             }
 
             Ok(Nv12Converter {
+                scaler,
                 video_context,
                 processor,
                 enumerator,
@@ -163,6 +179,10 @@ impl Nv12Converter {
 
     /// Converts the BGRA source into the next pooled NV12 texture and returns it.
     pub fn convert(&mut self, source: &ID3D11Texture2D) -> windows::core::Result<ID3D11Texture2D> {
+        let source = match &mut self.scaler {
+            Some(scaler) => scaler.resize(source)?,
+            None => source,
+        };
         unsafe {
             let key = source.as_raw() as usize;
             if self.input.as_ref().map(|(k, _)| *k) != Some(key) {

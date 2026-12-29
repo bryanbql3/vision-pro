@@ -8,6 +8,7 @@ pub mod gpu;
 pub mod inject;
 pub mod mf_encoder;
 pub mod pipeline;
+pub mod scaler;
 pub mod sw_encoder;
 pub mod system;
 pub mod usb;

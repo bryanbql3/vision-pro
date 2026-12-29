@@ -41,11 +41,15 @@ struct SignalState {
     }
 }
 
-@MainActor
-final class Signaling {
+/// The encrypted conversation with the PC. Nothing here waits for the interface: receiving,
+/// decrypting, acknowledging and the once-a-second ping go on even if the screen is busy, so a slow
+/// moment of the interface never looks like an unplugged cable. Events reach the main actor in order.
+final class Signaling: @unchecked Sendable {
     enum Event {
         case pending(String, Int), paired, ready(Bool), answer(String, CGSize), cableAnswer(CGSize)
-        case video(Data), control(Message), permission(Bool), ended(String)
+        case control(Message), permission(Bool)
+        /// Round trip of a ping over the cable, in milliseconds.
+        case latency(Int)
         /// Whether the PC sends no picture; comes just before the answer.
         case picture(Bool)
     }
@@ -54,14 +58,28 @@ final class Signaling {
     let route: Route
     private let session: URLSession
     private let socket: URLSessionWebSocketTask
+    /// Protects everything below that sending, receiving and the watchdog share.
+    private let lock = NSLock()
     private var state = SignalState()
-    private var tx, rx: FrameCipher?
+    private var tx: FrameCipher?
+    /// Only the receive loop uses it.
+    private var rx: FrameCipher?
     private var epochStart = ContinuousClock.now
     private var sessionID = ""
     private var rotation: P256.Signing.PrivateKey?
     private var stopped = false
+    private var closing = false
     private var lastHeard = ContinuousClock.now
     private var watch: Task<Void, Never>?
+    private var pinger: Task<Void, Never>?
+    private var cut: String?
+    private var binary: ((Data) -> Void)?
+
+    /// Why this side gave the connection up, for the PC's log.
+    var reason: String? { lock.withLock { cut } }
+    /// Receives each decrypted binary message, off the main thread. Set before video is requested.
+    func onBinary(_ handler: @escaping (Data) -> Void) { lock.withLock { binary = handler } }
+    private var isStopped: Bool { lock.withLock { stopped } }
 
     init(pc: PC, route: Route) throws {
         var endpoint = try pc.endpoint()
@@ -87,45 +105,82 @@ final class Signaling {
 
     /// Time to reach the PC before another route is tried. A first pairing may have to wait for the
     /// local network permission.
-    nonisolated static func reach(_ route: Route, pairing: Bool) -> Duration {
+    static func reach(_ route: Route, pairing: Bool) -> Duration {
         pairing ? .seconds(20) : route.isCable ? .seconds(5) : .seconds(6)
     }
     /// The PC answers a ping every second over the cable: past this silence the link is dead.
-    static let silence = Duration.seconds(5)
+    static let silence = Duration.seconds(4)
 
     /// Ends the connection when the PC does not answer, or stops talking.
     private func supervise(pairing: Bool) {
         let started = ContinuousClock.now
         let limit = Self.reach(route, pairing: pairing)
-        watch = Task { [weak self] in
+        let task = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
-                guard let self, !self.stopped else { return }
-                let phase = self.state.phase
-                let opening = phase == .hello || phase == .reveal || (phase == .secure && !pairing)
-                let unreachable = opening
-                    && started.duration(to: .now) > limit
-                let silent = self.route.isCable && phase == .ready
-                    && self.lastHeard.duration(to: .now) > Self.silence
-                if unreachable || silent {
-                    self.socket.cancel(with: .goingAway, reason: nil)
-                    return
-                }
+                guard let self, self.check(started, limit, pairing: pairing) else { return }
             }
+        }
+        lock.withLock { watch = task }
+    }
+
+    /// Returns false once there is nothing left to watch.
+    private func check(_ started: ContinuousClock.Instant, _ limit: Duration, pairing: Bool) -> Bool {
+        lock.withLock {
+            guard !stopped else { return false }
+            let phase = state.phase
+            let opening = phase == .hello || phase == .reveal || (phase == .secure && !pairing)
+            if opening && started.duration(to: .now) > limit {
+                cut = "PC not reached"
+            } else if route.isCable && phase == .ready && lastHeard.duration(to: .now) > Self.silence {
+                cut = "nothing received for 4 s"
+            } else {
+                return true
+            }
+            socket.cancel(with: .goingAway, reason: nil)
+            return false
         }
     }
 
+    /// Measures the round trip once a second over the cable; the answers also prove the link is alive.
+    private func ping() {
+        let task = Task { [weak self] in
+            var id = 0
+            while !Task.isCancelled {
+                guard let self, !self.isStopped else { return }
+                id += 1
+                self.enqueue(["t": "cable.control", "m": ["t": "ping", "id": id, "t0": Self.now] as Message])
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        let previous = lock.withLock { () -> Task<Void, Never>? in
+            defer { pinger = task }
+            return pinger
+        }
+        previous?.cancel()
+    }
+
+    private static var now: Double { Date().timeIntervalSince1970 * 1000 }
+
     func cancel() {
-        stopped = true
-        watch?.cancel()
+        lock.withLock {
+            stopped = true
+            watch?.cancel()
+            pinger?.cancel()
+            binary = nil
+            tx = nil
+        }
         socket.cancel(with: .normalClosure, reason: nil)
         session.invalidateAndCancel()
-        tx = nil
-        rx = nil
     }
 
     func close() async {
-        if state.phase == .ready, !stopped, let last = try? sealed(["t": "session.close"]) {
+        let last = lock.withLock { () -> String? in
+            guard state.phase == .ready, !stopped, !closing else { return nil }
+            closing = true
+            return try? sealed(["t": "session.close"])
+        }
+        if let last {
             // Say goodbye, but never wait on a dead link.
             let limit = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1))
@@ -153,16 +208,19 @@ final class Signaling {
         return message
     }
 
-    private func receive(binary: ((Data) -> Void)? = nil) async throws -> Message {
-        while !stopped {
+    private func receive() async throws -> Message {
+        while !isStopped {
             let text: String
             let incoming = try await socket.receive()
-            lastHeard = .now
+            let (ready, binary) = lock.withLock { () -> (Bool, ((Data) -> Void)?) in
+                lastHeard = .now
+                return (state.phase == .ready, self.binary)
+            }
             switch incoming {
             case .string(let value): text = value
             case .data(let data):
-                guard route.isCable, state.phase == .ready, let rx, let binary else { throw WireError.malformed }
-                binary(try rx.openBinary(data))
+                guard route.isCable, ready, let rx else { throw WireError.malformed }
+                binary?(try rx.openBinary(data))
                 continue
             @unknown default: throw WireError.malformed
             }
@@ -180,40 +238,43 @@ final class Signaling {
             guard let type = message["t"] as? String else { throw WireError.malformed }
             if type == "device.rotate" { throw WireError.malformed }
             if type == "rtc.error" { throw SignalError("media") }
-            try state.receive(type)
+            try lock.withLock { try state.receive(type) }
             return message
         }
         throw CancellationError()
     }
 
-    /// Hands one message to the socket, which keeps them in order: sealing and sending happen in the
-    /// same turn, so a pen sample never waits for the previous one to leave.
+    /// Hands one message to the socket, which keeps them in order. Called with the lock held: sealing
+    /// and sending are one step, so a pen sample never waits for the previous one to leave.
     private func post(_ message: URLSessionWebSocketTask.Message) {
         socket.send(message) { [socket] error in
             if error != nil { socket.cancel(with: .goingAway, reason: nil) }
         }
     }
 
-    /// Sends one encrypted JSON message.
+    /// Sends one encrypted JSON message, from any thread.
     func enqueue(_ message: Message) {
-        guard !stopped else { return }
-        do {
-            let frame = try sealed(message)
-            let rekey = try rekeyIfNeeded()
-            post(.string(frame))
-            if let rekey { post(.string(String(decoding: rekey, as: UTF8.self))) }
-        } catch { socket.cancel(with: .goingAway, reason: nil) }
+        send { .string(try self.sealed(message)) }
     }
 
-    /// Sends one encrypted binary message (cable input and frame acknowledgements).
+    /// Sends one encrypted binary message (cable input and frame acknowledgements), from any thread.
     func sendBinary(_ data: Data) {
-        guard !stopped, let tx else { return }
-        do {
-            let frame = try tx.sealBinary(data)
-            let rekey = try rekeyIfNeeded()
-            post(.data(frame))
-            if let rekey { post(.string(String(decoding: rekey, as: UTF8.self))) }
-        } catch { socket.cancel(with: .goingAway, reason: nil) }
+        send {
+            guard let tx = self.tx else { throw SignalError("protocol") }
+            return .data(try tx.sealBinary(data))
+        }
+    }
+
+    private func send(_ seal: () throws -> URLSessionWebSocketTask.Message) {
+        lock.withLock {
+            guard !stopped, !closing else { return }
+            do {
+                let frame = try seal()
+                let rekey = try rekeyIfNeeded()
+                post(frame)
+                if let rekey { post(.string(String(decoding: rekey, as: UTF8.self))) }
+            } catch { socket.cancel(with: .goingAway, reason: nil) }
+        }
     }
 
     private func rekeyIfNeeded() throws -> Data? {
@@ -235,13 +296,14 @@ final class Signaling {
     }
 
     func offer(_ message: Message) throws {
-        guard state.phase == .ready, ["rtc.offer", "cable.offer"].contains(message["t"] as? String ?? "")
+        guard lock.withLock({ state.phase == .ready }),
+              ["rtc.offer", "cable.offer"].contains(message["t"] as? String ?? "")
         else { throw WireError.sequence }
         enqueue(message)
     }
 
     func rotate() throws {
-        try state.receive("device.rotate")
+        try lock.withLock { try state.receive("device.rotate") }
         let key = P256.Signing.PrivateKey()
         let raw = key.publicKey.x963Representation
         var message = Data("Vision-Pro/1 rotate".utf8)
@@ -249,13 +311,18 @@ final class Signaling {
             withUnsafeBytes(of: UInt32(field.count).bigEndian) { message.append(contentsOf: $0) }
             message.append(field)
         }
-        rotation = key
+        lock.withLock { rotation = key }
         let sig = try key.signature(for: message).rawRepresentation
         enqueue(["t": "device.rotate", "newPub": raw.base64URL, "sig": sig.base64URL])
     }
 
-    func run(proof: PairProof?, event: @escaping (Event) -> Void) async throws {
+    /// Runs until the session ends; returns the reason the PC gave.
+    func run(proof: PairProof?, event handler: @escaping @MainActor (Event) -> Void) async throws -> String {
         defer { cancel() }
+        func event(_ value: Event) {
+            // Never waited for: the next frame must be read even if the interface is busy.
+            DispatchQueue.main.async { MainActor.assumeIsolated { handler(value) } }
+        }
         let known = try Vault.computers().first { $0.id == pc.id }
         guard known == nil ? proof != nil : known?.authority == pc.authority else { throw SignalError("pin") }
         let key = try Vault.identity(for: pc, pairing: proof != nil)
@@ -292,14 +359,14 @@ final class Signaling {
         let keys = try SessionKeys.agree(using: ephemeral, peer: server, transcript: hash)
         sessionID = keys.sessionId
         try await plain(["t": "prove", "sig": try Identity.sign(hash, as: .device, using: key).base64URL])
-        tx = FrameCipher(keys: keys, direction: .c2s)
+        lock.withLock { tx = FrameCipher(keys: keys, direction: .c2s) }
         rx = FrameCipher(keys: keys, direction: .s2c)
         if let proof {
             let mac = SessionKeys.pairMAC(secret: proof.secret, transcript: hash)
             enqueue(["t": "pair.request", "proof": ["kind": proof.kind.rawValue, "mac": mac.base64URL]])
         }
-        while !stopped {
-            let message = try await receive { event(.video($0)) }
+        while !isStopped {
+            let message = try await receive()
             switch message["t"] as? String {
             case "pair.pending":
                 guard let ms = message["expiresInMs"] as? Int, ms > 0 else { throw WireError.malformed }
@@ -322,25 +389,30 @@ final class Signaling {
             case "cable.answer":
                 event(.picture(Self.pictureless(message)))
                 event(.cableAnswer(try Self.videoSize(message)))
+                ping()
             case "cable.control":
                 guard let inner = message["m"] as? Message else { throw WireError.malformed }
-                event(.control(inner))
+                if inner["t"] as? String == "pong" {
+                    let elapsed = Self.now - (inner["t0"] as? Double ?? 0)
+                    if (0...60_000).contains(elapsed) { event(.latency(Int(elapsed.rounded()))) }
+                } else {
+                    event(.control(inner))
+                }
             case "session.permission":
                 event(.permission(message["control"] as? Bool == true))
             case "link.usb":
                 break
             case "device.rotated":
-                guard let rotation, message["deviceId"] as? String == Identity.id(rotation.publicKey.x963Representation)
+                guard let rotation = lock.withLock({ rotation }), message["deviceId"] as? String == Identity.id(rotation.publicKey.x963Representation)
                 else { throw WireError.authentication }
                 try Vault.rotate(rotation, for: pc)
-                event(.ended("replaced"))
-                return
+                return "replaced"
             case "session.end", "session.close":
-                event(.ended(message["reason"] as? String ?? "user"))
-                return
+                return message["reason"] as? String ?? "user"
             default: throw WireError.malformed
             }
         }
+        return "stopped"
     }
 
     static func pictureless(_ message: Message) -> Bool {
