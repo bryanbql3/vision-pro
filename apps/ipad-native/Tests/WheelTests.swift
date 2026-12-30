@@ -78,6 +78,27 @@ final class WheelTests: XCTestCase {
                        CGPoint(x: WheelGeometry.extent, y: WheelGeometry.extent))
     }
 
+    func testHoldingAsksForTheIconItself() {
+        let center = CGPoint(x: 400, y: 400)
+        let onIcon = CGPoint(x: 400, y: 400 - WheelGeometry.radius)
+        let onTheWay = CGPoint(x: 400, y: 400 - WheelGeometry.hub - 10)
+        XCTAssertEqual(WheelGeometry.resting(at: onIcon, center: center, count: 8), .seat(0))
+        XCTAssertEqual(WheelGeometry.target(at: onTheWay, center: center, count: 8), .seat(0))
+        XCTAssertEqual(WheelGeometry.resting(at: onTheWay, center: center, count: 8), .outside)
+        XCTAssertEqual(WheelGeometry.resting(at: center, center: center, count: 8), .hub)
+    }
+
+    func testTheOpeningDelayFollowsTheSettings() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "WheelOpeningTests"))
+        defaults.removePersistentDomain(forName: "WheelOpeningTests")
+        XCTAssertEqual(WheelOpening.delay(defaults), 2)
+        defaults.set(0.5, forKey: WheelOpening.delayKey)
+        XCTAssertEqual(WheelOpening.delay(defaults), 0.5)
+        defaults.set(WheelOpening.tap.rawValue, forKey: WheelOpening.key)
+        XCTAssertNil(WheelOpening.delay(defaults))
+        defaults.removePersistentDomain(forName: "WheelOpeningTests")
+    }
+
     func testCustomShortcutsSurviveEncoding() throws {
         let item = WheelItem.typed("Standard", "paintbrush.pointed", "BST")
         XCTAssertEqual(item.action, .keys([[66], [83], [84]]))

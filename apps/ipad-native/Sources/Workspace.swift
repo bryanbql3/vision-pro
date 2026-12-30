@@ -147,7 +147,9 @@ private struct SubPage: View {
     @ViewBuilder private var content: some View {
         switch route {
         case .connection: ConnectionSettings()
-        case .ring: RingSettings()
+        case .ring:
+            RingOpeningSettings()
+            RingSettings()
         case .pencil: PencilSettings()
         case .session: SessionSettings()
         case .latency: LatencyView()
@@ -502,6 +504,28 @@ private struct ConnectionSettings: View {
                       isOn: $autoConnect)
             SwitchRow(title: localized("Sans vidéo (tablette graphique)", "No picture (drawing tablet)"),
                       last: true, isOn: $pictureless)
+        }
+    }
+}
+
+private struct RingOpeningSettings: View {
+    @AppStorage(WheelOpening.key) private var opening = WheelOpening.hold.rawValue
+    @AppStorage(WheelOpening.delayKey) private var delay = WheelOpening.defaultDelay
+
+    var body: some View {
+        let holding = opening == WheelOpening.hold.rawValue
+        Group_ {
+            ChoiceRow(title: localized("Ouvrir les sous-menus", "Open sub-menus"), last: !holding,
+                      selection: $opening, options: [
+                          (WheelOpening.hold.rawValue, localized("En restant dessus", "By holding on them")),
+                          (WheelOpening.tap.rawValue, localized("Au toucher seulement", "By tapping only"))
+                      ])
+            if holding {
+                ChoiceRow(title: localized("Temps à rester dessus", "Holding time"), last: true,
+                          selection: $delay, options: WheelOpening.delays.map {
+                              ($0, "\($0.formatted()) s")
+                          })
+            }
         }
     }
 }

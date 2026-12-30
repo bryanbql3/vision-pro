@@ -48,6 +48,8 @@ final class InputController: ObservableObject {
     /// Forced application from the settings, or "auto" to follow the PC.
     private var choice: String { UserDefaults.standard.string(forKey: "appProfile") ?? "auto" }
     private var dwell: Task<Void, Never>?
+    /// A sub-menu opened, at this place on the surface.
+    var onSection: ((CGPoint) -> Void)?
     private var hovered = WheelTarget.outside
     /// Where the Pencil rested when the section changed: it must move away before it counts again.
     private var blocked: WheelTarget?
@@ -94,7 +96,7 @@ final class InputController: ObservableObject {
     }
 
     func closeWheel() {
-        dwell?.cancel()
+        disarm()
         wheel = nil
     }
 
@@ -106,20 +108,38 @@ final class InputController: ObservableObject {
         return WheelGeometry.target(at: point, center: wheel.center, count: page.items.count)
     }
 
-    /// The Pencil moves over the ring: resting on a section opens it, on the centre goes back.
-    func point(at point: CGPoint) {
-        guard wheel != nil else { return }
-        wheel?.pointer = point
-        let target = target(at: point)
-        if case .seat(let index) = target { wheel?.highlight = index } else { wheel?.highlight = nil }
-        guard target != hovered else { return }
-        hovered = target
+    /// Forgets where the pointer was: pointing again starts the hold over.
+    func disarm() {
         dwell?.cancel()
-        guard target != blocked else { return }
+        hovered = .outside
+    }
+
+    /// The Pencil moves over the ring: holding on a section opens it, on the centre goes back.
+    func point(at point: CGPoint) {
+        guard let center = wheel?.center, let page else { return }
+        wheel?.pointer = point
+        if case .seat(let index) = target(at: point) { wheel?.highlight = index } else { wheel?.highlight = nil }
+        let resting = WheelGeometry.resting(at: point, center: center, count: page.items.count)
+        guard resting != hovered else { return }
+        dwell?.cancel()
+        hovered = resting
+        guard resting != blocked else { return }
         blocked = nil
+        guard let seconds = WheelOpening.delay(), opens(resting) else { return }
         dwell = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(380))
-            if !Task.isCancelled { self?.rest(on: target) }
+            try? await Task.sleep(for: .seconds(seconds))
+            if !Task.isCancelled { self?.rest(on: resting) }
+        }
+    }
+
+    /// Whether holding on this target leads somewhere.
+    private func opens(_ target: WheelTarget) -> Bool {
+        switch target {
+        case .hub: return (wheel?.path.count ?? 0) > 1
+        case .seat(let index):
+            guard let page, page.items.indices.contains(index) else { return false }
+            return page.items[index].opens != nil
+        case .outside: return false
         }
     }
 
@@ -163,6 +183,7 @@ final class InputController: ObservableObject {
         dwell?.cancel()
         if let section = item.opens {
             wheel?.enter(section)
+            if let wheel { onSection?(wheel.pointer ?? wheel.center) }
             blocked = hovered
         } else {
             closeWheel()
@@ -269,6 +290,7 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
     private let cursor = UIImageView(image: UIImage(systemName: "arrow.up.left"))
     private let catcher = KeyboardCatcher()
+    private var canvasFeedback: UIFeedbackGenerator?
 
     init(_ controller: InputController, _ media: any MediaLink, _ size: CGSize) {
         self.controller = controller
@@ -292,6 +314,7 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
         catcher.onText = { [weak controller] text in MainActor.assumeIsolated { controller?.type(text) } }
         catcher.onDelete = { [weak controller] in MainActor.assumeIsolated { controller?.tap(8) } }
         addSubview(catcher)
+        controller.onSection = { [weak self] point in self?.tick(at: point) }
         media.onCursor = { [weak self] data in
             guard let self, let update = InputEncoder.cursor(Data(data)) else { return }
             self.cursor.isHidden = !update.visible
@@ -300,6 +323,17 @@ final class Pad: UIView, UIPointerInteractionDelegate, UIPencilInteractionDelega
         }
         NotificationCenter.default.addObserver(self, selector: #selector(reset),
                                                name: UIApplication.willResignActiveNotification, object: nil)
+    }
+
+    /// One very light tick. An iPad has no vibration of its own: Apple Pencil Pro plays it.
+    private func tick(at point: CGPoint) {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            UISelectionFeedbackGenerator().selectionChanged()
+        } else if #available(iOS 17.5, *) {
+            let generator = canvasFeedback as? UICanvasFeedbackGenerator ?? UICanvasFeedbackGenerator(view: self)
+            canvasFeedback = generator
+            generator.alignmentOccurred(at: point)
+        }
     }
 
     required init?(coder: NSCoder) { return nil }

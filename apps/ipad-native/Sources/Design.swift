@@ -42,6 +42,10 @@ enum Translations {
     Mes PC|Mis PC|Meine PCs
     Ajouter un PC|Añadir un PC|PC hinzufügen
     Outils|Herramientas|Werkzeuge
+    Ouvrir les sous-menus|Abrir submenús|Untermenüs öffnen
+    En restant dessus|Manteniéndose encima|Durch Verweilen
+    Au toucher seulement|Solo al tocar|Nur durch Antippen
+    Temps à rester dessus|Tiempo de espera|Verweildauer
     Roue des outils|Rueda de herramientas|Werkzeugrad
     Latence|Latencia|Latenz
     Connexion|Conexión|Verbindung

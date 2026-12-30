@@ -636,12 +636,38 @@ enum WheelGeometry {
         return .seat((index % count + count) % count)
     }
 
+    /// What the pointer is really on. Opening by holding asks for the icon itself, not just its direction.
+    static func resting(at point: CGPoint, center: CGPoint, count: Int) -> WheelTarget {
+        let target = target(at: point, center: center, count: count)
+        guard case .seat(let index) = target else { return target }
+        let offset = offset(index, of: count)
+        let distance = hypot(point.x - center.x - offset.width, point.y - center.y - offset.height)
+        return distance <= seat / 2 + 6 ? target : .outside
+    }
+
     /// Keeps the whole wheel on screen.
     static func clamp(_ point: CGPoint, in size: CGSize) -> CGPoint {
         func axis(_ value: CGFloat, _ length: CGFloat) -> CGFloat {
             length < extent * 2 ? length / 2 : min(max(value, extent), length - extent)
         }
         return CGPoint(x: axis(point.x, size.width), y: axis(point.y, size.height))
+    }
+}
+
+/// How a section of the ring opens: by holding on it, or only by tapping it.
+enum WheelOpening: String {
+    case hold, tap
+
+    static let key = "ringOpening"
+    static let delayKey = "ringDelay"
+    static let delays: [Double] = [0.5, 1, 1.5, 2, 3]
+    static let defaultDelay = 2.0
+
+    /// Seconds to hold before a section opens, or nil when only a tap opens it.
+    static func delay(_ defaults: UserDefaults = .standard) -> Double? {
+        if defaults.string(forKey: key) == WheelOpening.tap.rawValue { return nil }
+        let stored = defaults.double(forKey: delayKey)
+        return stored > 0 ? stored : defaultDelay
     }
 }
 
@@ -725,7 +751,11 @@ struct WheelView: View {
         .contentShape(Rectangle())
         .gesture(stroke(page))
         .onContinuousHover(coordinateSpace: .local) { phase in
-            if case .active(let location) = phase { controller.point(at: location) }
+            if case .active(let location) = phase {
+                controller.point(at: location)
+            } else {
+                controller.disarm()
+            }
         }
         .ignoresSafeArea()
         .transition(.opacity)
@@ -744,6 +774,7 @@ struct WheelView: View {
                 let still = hypot(value.translation.width, value.translation.height) < 10
                 if held, still, case .seat(let index) = controller.target(at: value.location),
                    page.items.indices.contains(index) {
+                    controller.disarm()
                     edited = EditedSeat(page: page.id, index: index, item: page.items[index])
                 } else {
                     controller.lift(at: value.location)

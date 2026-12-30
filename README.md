@@ -1,14 +1,25 @@
 # Vision-Pro
 
-Vision-Pro transforms an iPad into a secure, low-latency control surface for a Windows PC. The local path is direct: the Windows agent handles authenticated signaling, screen capture, encoding, WebRTC media, and validated input without routing the video through an account server.
+Vision-Pro turns an iPad into a secure, low-latency display and drawing surface for a Windows PC. The PC captures, encodes and streams its screen; the iPad sends back Apple Pencil, touch, trackpad and keyboard input. Everything goes straight from one device to the other, over a USB cable or the local network, without an account.
 
-The product currently contains a functional iPad PWA, a native Windows/Tauri control application backed by Rust, a shared binary and signaling protocol, and an optional loopback account service.
+It is made of a Windows app (Tauri, with a Rust agent), a native iPad and iPhone app (SwiftUI), and a web client for tablets without the native app.
+
+Branch `feature/ipad-native` holds the native iPad app and the matching Windows agent.
+
+## What it does
+
+- **Direct cable**: plug the iPad in and it connects, without Wi-Fi or Personal Hotspot. Local Wi-Fi takes over when there is no cable.
+- **Tool wheel** for Blender, Maya, Houdini, ZBrush and Photoshop, following the application in front on the PC. Its tools and linked sub-menus are editable on both sides. Sub-menus open by holding for a chosen time or by tapping only, with a light tick on Apple Pencil Pro.
+- **Finger navigation** in Blender and Maya: select, pan, orbit and zoom.
+- **Drawing tablet mode**, without the picture.
+- **Pairing** with a six-digit code and approval on the PC, then pinned keys and encrypted sessions.
 
 ## Project map
 
 | Path | Responsibility |
 | --- | --- |
-| `apps/ipad` | Safari/iPadOS PWA, pairing, WebRTC receiver, touch/trackpad/Pencil input, creative profiles, quality controls, statistics |
+| `apps/ipad-native` | Native SwiftUI app for iPad and iPhone: cable and Wi-Fi sessions, tool wheel, gestures, Pencil ([guide](apps/ipad-native/README.md)) |
+| `apps/ipad` | Web client (PWA): pairing, WebRTC receiver, touch/trackpad/Pencil input, creative profiles, quality controls, statistics |
 | `apps/desktop` | Native Tauri interface for service, devices, capture, streaming, input, security, network and diagnostics |
 | `agent/crates/vp-agent` | Rust agent, mDNS discovery, authenticated WebSocket signaling, pairing, session lifecycle, WebRTC, Windows capture/encode/input, USB Direct cable detection, Remote Access relay client |
 | `agent/crates/vp-relay` | Internet relay: challenge-signed agent registry, end-to-end encrypted signaling splice, TURN restricted to registered PCs |
@@ -24,7 +35,8 @@ The product currently contains a functional iPad PWA, a native Windows/Tauri con
 - Node.js 22.12 or newer
 - Rust stable with the MSVC target
 - Microsoft C++ Build Tools and WebView2 for native Windows builds
-- iPadOS Safari for the target client experience
+- For the native app: iPadOS 17 or later; building it needs macOS 15.6 or later with Xcode 26, or the GitHub Actions workflow
+- For the cable: **Apple Devices** from the Microsoft Store on the PC
 
 ## Development
 
@@ -53,6 +65,10 @@ npm run test:e2e:usb -w @vision-pro/protocol
 npm run tauri --workspace @vision-pro/desktop -- build
 ```
 
+The Windows installer is emitted under `apps/desktop/src-tauri/target/release/bundle/nsis`. The standalone binary is under `apps/desktop/src-tauri/target/release`.
+
+Build and test the iPad app on a Mac with `bash apps/ipad-native/setup-mac.sh`.
+
 ## Direct cable (native iPad app)
 
 With the native iPad app ([apps/ipad-native](apps/ipad-native/README.md)), a plain USB cable is enough: no Personal Hotspot, IP network or Wi-Fi. The agent reaches the app through Apple's USB service (installed with **Apple Devices** on Windows), and the same pinned TLS session carries H.264 video, cursor, Pencil, touch and keyboard. If the cable is absent or does not answer, the app uses local Wi-Fi. Test it without a tablet with `npm run test:e2e:cable -w @vision-pro/protocol`.
@@ -70,8 +86,6 @@ To use the iPad from another network, run `vp-relay` on a public host with a TLS
 ```powershell
 cargo run --manifest-path agent/Cargo.toml -p vp-relay -- --host relay.example.com --cert fullchain.pem --key privkey.pem --token <secret>
 ```
-
-The Windows installer is emitted under `apps/desktop/src-tauri/target/release/bundle/nsis`. The standalone binary is under `apps/desktop/src-tauri/target/release`.
 
 ## Optional private account service
 
